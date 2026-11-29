@@ -50,6 +50,7 @@
     "fw": {"gtet":"8,00"},
     "pages": [
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Authentic",
         "pageNum": 0,
         "rows": [
@@ -65,6 +66,7 @@
                 "paramName": "DISTORT_VPLATEMON",
                 "placement": {"positionExact":"465,370"},
                 "rawWidget": "meterGainHeadroom",
+                "size": {"h":1,"w":5},
                 "widget": "meter"
               }
             ],
@@ -89,9 +91,11 @@
           }
         ],
         "selectorParamName": "DISTORT_TYPE",
+        "template": {"mixer":{"dx":85,"dy":210,"x":1094,"y":22},"name":"LAYOUT_AMP_MIXER2","parameters":{"dx":85,"dy":210,"x":305,"y":22}},
         "value": "6,8,43,128,236,326"
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Ideal",
         "pageNum": 1,
         "rows": [
@@ -121,6 +125,7 @@
                 "paramName": "DISTORT_PRESSHIFT",
                 "placement": {"col":5,"offsetY":-70},
                 "rawWidget": "toggleHorz",
+                "visibleIf": {"anyValue":[17,28],"paramId":39},
                 "widget": "toggle"
               },
               {"label":"Input\nTrim","paramId":49,"paramName":"DISTORT_TRIM","placement":{"col":0},"rawWidget":"knob","widget":"knob"},
@@ -138,6 +143,7 @@
                 "paramName": "DISTORT_VPLATEMON",
                 "placement": {"positionExact":"465,370"},
                 "rawWidget": "meterGainHeadroom",
+                "size": {"h":1,"w":5},
                 "widget": "meter"
               }
             ],
@@ -161,9 +167,11 @@
           }
         ],
         "selectorParamName": "DISTORT_TYPE",
+        "template": {"mixer":{"dx":85,"dy":210,"x":1094,"y":22},"name":"LAYOUT_AMP_MIXER2","parameters":{"dx":85,"dy":210,"x":305,"y":22}},
         "value": "6,7,8,40,61,62,66,79,80,85,93,94,96,112,123,128,129,137,142,157,158,161,162,163,164,165,166,167,180,188,201,214,233,236,237,271,283,289,297,326,329,330"
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Preamp",
         "pageNum": 2,
         "rows": [
@@ -214,9 +222,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1094,"y":50},"name":"LAYOUT_MIXER2","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Power Amp",
         "pageNum": 3,
         "rows": [
@@ -225,7 +235,15 @@
               {"label":"Power Amp Modeling","paramId":136,"paramName":"DISTORT_PAONOFF","placement":{"col":0},"rawWidget":"toggle","widget":"toggle"},
               {"label":"Negative Feedback","paramId":27,"paramName":"DISTORT_BETA","placement":{"col":1},"rawWidget":"knob","widget":"knob"},
               {"label":"NFB Compensation","paramId":143,"paramName":"DISTORT_NFBCOMP","placement":{"col":2},"rawWidget":"toggle","widget":"toggle"},
-              {"label":"Pres. Shift","paramId":106,"paramName":"DISTORT_PRESSHIFT","placement":{"col":3},"rawWidget":"toggle","widget":"toggle"},
+              {
+                "label": "Pres. Shift",
+                "paramId": 106,
+                "paramName": "DISTORT_PRESSHIFT",
+                "placement": {"col":3},
+                "rawWidget": "toggle",
+                "visibleIf": {"anyValue":[17,28,44],"paramId":39},
+                "widget": "toggle"
+              },
               {"label":"Presence Frequency","paramId":28,"paramName":"DISTORT_PRESFREQ","placement":{"col":4},"rawWidget":"knob","widget":"knob"},
               {"label":"Depth Frequency","paramId":31,"paramName":"DISTORT_DEPTHFREQ","placement":{"col":5},"rawWidget":"knob","widget":"knob"},
               {"label":"","paramId":null,"paramName":null,"placement":{"col":6},"rawWidget":"spacer","widget":"spacer"},
@@ -265,9 +283,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1094,"y":50},"name":"LAYOUT_MIXER2","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Pwr Tubes + CF",
         "pageNum": 4,
         "rows": [
@@ -315,16 +335,18 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1094,"y":50},"name":"LAYOUT_MIXER2","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Power Supply",
         "pageNum": 5,
         "rows": [
           {
             "controls": [
               {"label":"Supply Sag","paramId":25,"paramName":"DISTORT_SUPPLYSAG","placement":{"col":0},"rawWidget":"knob","widget":"knob"},
-              {"label":"B+","paramId":120,"paramName":"DISTORT_VCCMON","placement":{"col":1},"rawWidget":"meterGainVert","widget":"meter"},
+              {"label":"B+","paramId":120,"paramName":"DISTORT_VCCMON","placement":{"col":1},"rawWidget":"meterGainVert","size":{"h":2,"w":1},"widget":"meter"},
               {"label":"","paramId":null,"paramName":null,"placement":{"col":2},"rawWidget":"spacer","widget":"spacer"},
               {"label":"Power\nType","paramId":88,"paramName":"DISTORT_SUPPLYTYPE","placement":{"col":3},"rawWidget":"dropdown1","widget":"dropdown"},
               {"label":"AC Line\nFrequency","paramId":89,"paramName":"DISTORT_LINEFREQ","placement":{"col":4},"rawWidget":"knob","widget":"knob"},
@@ -358,9 +380,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1094,"y":50},"name":"LAYOUT_MIXER2","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1188,325"},
         "name": "Speaker",
         "pageNum": 6,
         "rows": [
@@ -384,7 +408,16 @@
                 "rawWidget": "knobMiniReadout2",
                 "widget": "knob"
               },
-              {"label":"Graph","paramId":null,"paramName":null,"placement":{"positionExact":"395,24"},"rawWidget":"graph4","widget":"graph"},
+              {
+                "graphKey": "speaker",
+                "label": "Graph",
+                "paramId": null,
+                "paramName": null,
+                "placement": {"positionExact":"395,24"},
+                "rawWidget": "graph4",
+                "size": {"h":1,"w":4},
+                "widget": "graph"
+              },
               {
                 "label": "Speaker Imp. Curve",
                 "paramId": 130,
@@ -509,9 +542,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1179,"y":50},"name":"LAYOUT_MIXER1","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Input EQ",
         "pageNum": 7,
         "rows": [
@@ -522,7 +557,7 @@
               {"label":"Q","paramId":73,"paramName":"DISTORT_INEQQ","rawWidget":"knob","widget":"knob"},
               {"label":"Gain","paramId":75,"paramName":"DISTORT_INEQGAIN","rawWidget":"knob","widget":"knob"},
               {"label":"","paramId":null,"paramName":null,"rawWidget":"spacer","widget":"spacer"},
-              {"graphKey":"inputEq","label":"Graph","paramId":null,"paramName":null,"rawWidget":"graph4","widget":"graph"}
+              {"graphKey":"inputEq","label":"Graph","paramId":null,"paramName":null,"rawWidget":"graph4","size":{"h":1,"w":4},"widget":"graph"}
             ],
             "section": "parameters"
           },
@@ -551,9 +586,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1094,"y":50},"name":"LAYOUT_MIXER2","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Output EQ",
         "pageControls": [
           {
@@ -562,6 +599,7 @@
             "paramName": "DISTORT_EQTYPE",
             "placement": {"positionExact":"305,50"},
             "rawWidget": "dropdown1p5Tight1Line",
+            "size": {"h":1,"w":2},
             "widget": "dropdown"
           },
           {
@@ -570,6 +608,7 @@
             "paramName": "DISTORT_EQPOSITION",
             "placement": {"positionExact":"305,125"},
             "rawWidget": "dropdown1p5Tight1Line",
+            "size": {"h":1,"w":2},
             "widget": "dropdown"
           },
           {"label":"Zero All","paramId":65520,"paramName":"DISTORT_ZEROEQ","placement":{"positionExact":"331,225"},"rawWidget":"btnRectangle","widget":"button"},
@@ -581,11 +620,11 @@
           {
             "controls": [
               {"label":"","paramId":null,"paramName":null,"rawWidget":"spacer","widget":"spacer"},
-              {"label":"Low","paramId":57,"paramName":"DISTORT_EQ1","placement":{"offsetX":52},"rawWidget":"slider","widget":"slider"},
-              {"label":"Low Mid","paramId":58,"paramName":"DISTORT_EQ2","rawWidget":"slider","widget":"slider"},
-              {"label":"Mid","paramId":59,"paramName":"DISTORT_EQ3","rawWidget":"slider","widget":"slider"},
-              {"label":"High Mid","paramId":60,"paramName":"DISTORT_EQ4","rawWidget":"slider","widget":"slider"},
-              {"label":"High","paramId":61,"paramName":"DISTORT_EQ5","rawWidget":"slider","widget":"slider"}
+              {"label":"Low","paramId":57,"paramName":"DISTORT_EQ1","placement":{"offsetX":52},"rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"},
+              {"label":"Low Mid","paramId":58,"paramName":"DISTORT_EQ2","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"},
+              {"label":"Mid","paramId":59,"paramName":"DISTORT_EQ3","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"},
+              {"label":"High Mid","paramId":60,"paramName":"DISTORT_EQ4","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"},
+              {"label":"High","paramId":61,"paramName":"DISTORT_EQ5","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"}
             ],
             "section": "parameters"
           },
@@ -607,9 +646,11 @@
           }
         ],
         "selectorParamName": "DISTORT_EQTYPE",
+        "template": {"mixer":{"dx":85,"dy":180,"x":1094,"y":50},"name":"LAYOUT_AMP_GEQ","parameters":{"dx":80,"dy":180,"x":305,"y":50}},
         "value": "6"
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Dynamics",
         "pageNum": 9,
         "rows": [
@@ -619,7 +660,15 @@
               {"label":"Out Compression","paramId":77,"paramName":"DISTORT_COMPRESSION","placement":{"col":0},"rawWidget":"knob","widget":"knob"},
               {"label":"Out Comp\nThreshold","paramId":78,"paramName":"DISTORT_THRESHOLD","placement":{"col":1},"rawWidget":"knob","widget":"knob"},
               {"label":"Out Comp\nClarity","paramId":72,"paramName":"DISTORT_CLARITY","placement":{"col":2},"rawWidget":"knob","widget":"knob"},
-              {"label":"Gain","paramId":121,"paramName":"DISTORT_GAINMON","placement":{"col":3},"rawWidget":"meterGainVert","widget":"meter"},
+              {
+                "label": "Gain",
+                "paramId": 121,
+                "paramName": "DISTORT_GAINMON",
+                "placement": {"col":3},
+                "rawWidget": "meterGainVert",
+                "size": {"h":2,"w":1},
+                "widget": "meter"
+              },
               {
                 "fw": {"gtet":"4,2"},
                 "label": "Master Bias\nExcursion",
@@ -661,7 +710,8 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1094,"y":50},"name":"LAYOUT_MIXER2","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       }
     ],
     "pinned": true,

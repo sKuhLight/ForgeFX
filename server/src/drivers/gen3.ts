@@ -33,20 +33,21 @@ import {
   typecodeTaper, typecodeUnit,
   type BlockMapEntry, type DerivedSection, type RangeDef as CodecRangeDef
 } from 'forgefx-midi/cache';
-import { crossBlockEffectId, gen3RosterSpan, type CrossBlockRefKey } from 'forgefx-midi/gen3/fm3';
+import { crossBlockEffectId, gen3RosterSpan, layoutDigest, EDITOR_GEOMETRY_SCHEMA, EDITOR_GEOMETRY_RESOLVER, type CrossBlockRefKey } from 'forgefx-midi/gen3/fm3'; // the editor-geometry helpers are device-agnostic (editorGeometry.ts)
 import {
   parsePresetDump, decodeRawPatch, decodeGen3Body,
   readBlockParamsForModel, modelsFromBlocks,
   effectRoster, blockRefForEid, slugForEffectId, blockInstances,
   retargetPresetDumpToEditBuffer,
   blockStateParams, hasBlockStateParams, firmwareAtLeast, formatBlockStateFirmware, isMutingBypassMode,
-  resolveBlockVisuals, layoutParamIds, hasBlockVisuals,
+  resolveBlockVisuals, layoutParamIds, hasBlockVisuals, discreteCount,
   type DecodedBlock,
   type BlockVisual
 } from 'forgefx-midi/devices/gen3';
 import { isTransportTimeout, type Transport } from '../transport/types.js';
 import {
-  SLUG_FAMILY, isEnumOnAnyDevice, paramLabel, typeSelectorPid, unlessHidden, variantSelectorPid,
+  BUTTON_SYMBOL, SLUG_FAMILY, isEnumOnAnyDevice, layoutFirmwareLevel, layoutResolvedFirmwareLevel, layoutKnownParamNames, layoutWidgetIndex, ownLayoutParamName, paramLabel,
+  typeSelectorPid, unlessHidden, variantSelectorPid,
   type DeviceProfile, type ParamDef, type TypeModel, type DeviceLayout, type DeviceLayoutControl, type LayoutFirmware, type RangeDef,
   type SelectorValues
 } from '../devices.js';
@@ -59,7 +60,7 @@ import type {
   PresetGridDTO, GridCellDTO, PresetBlockDTO, PresetSummary, NamedParam, EnumParam, MeterVal,
   FcSwitchState, FcReadState, StoreReason, BlockStateDTO,
   BlockParamsDTO, BlockParamsV2DTO, BlockParamsOpts, NamedParamV2, EnumParamV2, ParamMeta, UnresolvedReason, BlockMapMeta,
-  ValueSource
+  ValueSource, ParamScopeDTO
 } from './types.js';
 import { validatedPresetDump } from './sendPolicy.js';
 import { devHookValue, processEnv } from '../devHooks.js';
@@ -87,6 +88,19 @@ function shapeChannels(itemCount: number, stride: number | undefined): boolean |
 const EDIT_BUFFER = 0x3fff; // preset number sentinel = current edit buffer
 /** Gen-3 grid shunt (routing cell) effect-id base: shunt k is `1023 + k`, real blocks sit well below it. */
 export const GEN3_SHUNT_BASE = 1024;
+
+// Gen-3 virtual effects Axis exposes as rail screens (ToolRail's VIRTUAL map + the Modifier flyout's
+// effectId 3) — also surfaced in the capabilities DTO. Their block-params response keeps the whole served
+// catalog, so it carries no `paramScope` (the editor shows every param of these screens).
+export const GEN3_VIRTUAL_EFFECTS: readonly { eid: number; slug: string; name: string }[] = [
+  { eid: 1, slug: 'global', name: 'Setup' },
+  { eid: 2, slug: 'controllers', name: 'Controllers' },
+  { eid: 3, slug: 'modifier', name: 'Modifier' },
+  { eid: 199, slug: 'fc', name: 'Footswitches' }
+];
+const GEN3_VIRTUAL_EIDS: ReadonlySet<number> = new Set(GEN3_VIRTUAL_EFFECTS.map((v) => v.eid));
+/** Whether `eid` is one of the gen-3 virtual-effect screens (see GEN3_VIRTUAL_EFFECTS). */
+export const isVirtualEffectId = (eid: number): boolean => GEN3_VIRTUAL_EIDS.has(eid);
 
 // ── reply shapes of the two multi-frame reads, so a late reply to an EARLIER read can never pass for this
 // one (the transport only holds the link for a short drain after a lost reply; anything later reaches the
@@ -457,26 +471,46 @@ export function knobParams(profile: DeviceProfile, family: string): FamilyParam[
 /** Selectors whose range row is a FLOAT row although the device ships a label list for them. The codec
  *  reports these under unit 'enum' (a device label list makes a param a selector), which keeps them out of
  *  the knobs (isKnobParam) while the enum list only looked at enum-kind rows: they listed nowhere and the
- *  block editor lost the control. Today that is the Axe-Fx III's 13 `*_GLOBALMIX` toggles (OFF / ON over a
- *  0..1 float row; they were dials while the catalog still read them as 'percent').
+ *  block editor lost the control (F-17).
  *
- *  Deliberately a narrow, named class and not "every float row with labels": that wider set also holds
- *  selectors that were never shown (KILLDRY, GLOBAL_IRCAPTURE_PROCESS, the bypass flags) and admitting them
- *  is a separate decision. The structural guards below make sure a later catalog change cannot turn a
- *  non-selector into an enum through this name alone. */
-const FLOAT_ROW_SELECTOR_NAME = /_GLOBALMIX$/;
+ *  The admitted class is STRUCTURAL, not a name class: unit 'enum' (the editor draws a selector), a float
+ *  row spanning exactly 0..1, exactly two device labels (OFF / ON), not a `*_BYPASS` flag (the block header
+ *  already shows it) and a selector on at least one gen-3 device (the cross-device union guard, same style
+ *  as isKnobParam's provisional-unit rule). The two-label limit stands because the write path is
+ *  float32(ordinal), which is only proven for a 0..1 toggle. A row with no label list is NOT admitted: the
+ *  labels are the evidence that the row is discrete (a continuous 0..1 row needs a norm write). */
+const BYPASS_FLAG_NAME = /_BYPASS$/i;
+/** The name class F-17's predecessor admitted (the Axe-Fx III's `*_GLOBALMIX` toggles). Kept only to tell the
+ *  entries F-17 ADDS apart — they carry the `admitted` marker that lets Axis recognise an untouched
+ *  pre-M3 Default board. */
+const LEGACY_FLOAT_ROW_SELECTOR_NAME = /_GLOBALMIX$/;
 
-/** Is this catalog param a float-row selector (see FLOAT_ROW_SELECTOR_NAME): the 'enum' unit, a named
- *  class member, a float row spanning exactly 0..1 and a device label list of exactly 2 entries (OFF / ON).
- *  The writes are the existing discrete path: float32(ordinal), which is also how the codec routes a
- *  param that carries a label list; that path is only proven for a 0..1 toggle, so a wider row (0..2 with
- *  3 labels, ...) is deliberately not admitted. */
+/** Is this catalog param a float-row selector (see BYPASS_FLAG_NAME / LEGACY_FLOAT_ROW_SELECTOR_NAME): the
+ *  'enum' unit, a float row spanning exactly 0..1, a bypass flag excluded, and then EITHER
+ *    - a device label list of exactly 2 entries (OFF / ON) whose name is a selector on some gen-3 device
+ *      (the M3 rule), OR
+ *    - META-68: no label list, but this device's discrete overlay bounds the row at exactly ordinal 1 AND
+ *      the block's own editor layout draws a `toggle` for the param. The overlay proves the row is a
+ *      two-state ordinal (CABINET_ZOOM), and the layout toggle proves the editor shows it as a switch. Its
+ *      OFF / ON labels are synthesized (the device ships none). */
 function isFloatRowSelector(profile: DeviceProfile, family: string, p: FamilyParam): boolean {
-  if (p.unit !== 'enum' || !FLOAT_ROW_SELECTOR_NAME.test(p.name)) return false;
+  if (p.unit !== 'enum' || BYPASS_FLAG_NAME.test(p.name)) return false;
   const range = profile.ranges[family]?.[p.paramId];
   if (range?.kind !== 'float') return false;
   if (range.displayMin !== 0 || range.displayMax !== 1) return false;
-  return profile.enumLabelsFor(family, p.paramId)?.length === 2;
+  if (profile.enumLabelsFor(family, p.paramId)?.length === 2 && isEnumOnAnyDevice(family, p.name)) return true;
+  if (discreteCount(profile.model, family, p.name) !== 1) return false;
+  return layoutWidgetIndex(profile, family).get(p.paramId) === 'toggle';
+}
+
+/** OFF / ON for a float-row selector the device ships NO label list for (the discrete-overlay path). */
+function synthesizedLabels(profile: DeviceProfile, family: string, p: FamilyParam): readonly string[] | undefined {
+  return (profile.enumLabelsFor(family, p.paramId)?.length ?? 0) > 0 ? undefined : ['OFF', 'ON'];
+}
+
+/** What F-17 newly admitted (an entry the pre-M3 classifier did not list): the `admitted` marker's value. */
+function floatRowAdmission(profile: DeviceProfile, family: string, p: FamilyParam): 'floatRow' | undefined {
+  return isFloatRowSelector(profile, family, p) && !LEGACY_FLOAT_ROW_SELECTOR_NAME.test(p.name) ? 'floatRow' : undefined;
 }
 
 /** The family's enum (selector) params for the block editor: every param whose device range row is an
@@ -519,20 +553,62 @@ export function blockVisualsFor(
   if (!hasBlockVisuals(profile.model)) return [];
   const served = new Set(servedIds);
   const params = profile.params[family];
-  if (!layout) return resolveBlockVisuals(params, family, served);
+  // EQ band shapes / slope tables are protocol facts carried by the device's own enum labels.
+  const enumLabels = (pid: number) => profile.enumLabelsFor(family, pid);
+  if (!layout) return resolveBlockVisuals(params, family, served, { enumLabels });
   const selectedIds = layoutParamIds(layout.pages);
-  const strict = resolveBlockVisuals(params, family, served, { layoutParamIds: selectedIds, pages: layout.pages });
+  const strict = resolveBlockVisuals(params, family, served, { layoutParamIds: selectedIds, pages: layout.pages, enumLabels });
   if (layout.variantValue === null) return strict; // the selected variant IS a Default variant
   const dflt = profile.layoutFor(family); // no type value → the value-less Default variant, if the family has one
   if (!dflt || dflt.variantValue !== null) return strict;
   const selectedNames = new Set(layout.pages.map((p) => p.name));
   if (dflt.pages.some((p) => selectedNames.has(p.name))) return strict;
   const union = new Set([...selectedIds, ...layoutParamIds(dflt.pages)]);
-  const relaxed = resolveBlockVisuals(params, family, served, { layoutParamIds: union, pages: [...layout.pages, ...dflt.pages] });
+  const relaxed = resolveBlockVisuals(params, family, served, { layoutParamIds: union, pages: [...layout.pages, ...dflt.pages], enumLabels });
   const strictKeys = new Set(strict.map((v) => v.key));
   // keep the family's visual order: a strict visual where it exists, else the relaxed one
   return relaxed.flatMap((v) => (strictKeys.has(v.key) ? strict.filter((s) => s.key === v.key) : [v]))
     .concat(strict.filter((s) => !relaxed.some((v) => v.key === s.key)));
+}
+
+/** The classic response's `paramScope`: the served params the block's current type/variant does not show.
+ *  Active = the controls the served pages place (rows and page-level ones), skipping `unbound`, by `paramId`
+ *  (a cross-block reference belongs to another block, so it never activates a param of this one) and
+ *  `boundParamId`, plus every served param a control names in this family (`ownLayoutParamName`, which maps a
+ *  `<F>_BTN_<X><n>` button to its base `<F>_<X><n>`). A served param that is neither exempt nor active is
+ *  `inactive` when the family's layouts know the name on some variant, else `extra`. Both sorted, de-duplicated. */
+export function paramScopeFor(
+  layout: DeviceLayout,
+  family: string,
+  served: readonly { name: string; paramId: number }[],
+  known: ReadonlySet<string>,
+  exempt: ReadonlySet<number>,
+): ParamScopeDTO {
+  const byName = new Map<string, number[]>();
+  for (const p of served) {
+    const ids = byName.get(p.name);
+    if (ids) ids.push(p.paramId); else byName.set(p.name, [p.paramId]);
+  }
+  const active = new Set<number>();
+  const activate = (c: DeviceLayoutControl): void => {
+    if (c.unbound) return;
+    if (!c.crossBlock && c.paramId != null && c.paramId <= MAX_WIRE_PID) active.add(c.paramId);
+    if (c.boundParamId != null) active.add(c.boundParamId);
+    const name = ownLayoutParamName(c, family);
+    if (name) for (const pid of byName.get(name) ?? []) active.add(pid);
+  };
+  for (const page of layout.pages) {
+    for (const row of page.rows) for (const c of row.controls) activate(c);
+    for (const c of page.pageControls ?? []) activate(c);
+  }
+  const inactive = new Set<number>();
+  const extra = new Set<number>();
+  for (const p of served) {
+    if (exempt.has(p.paramId) || active.has(p.paramId)) continue;
+    (known.has(p.name) ? inactive : extra).add(p.paramId);
+  }
+  const sorted = (ids: Set<number>) => [...ids].sort((a, b) => a - b);
+  return { inactive: sorted(inactive), extra: sorted(extra) };
 }
 
 /** Append 1/2/3… to labels that repeat within a list (e.g. the cab's four "Low Cut" mic params),
@@ -651,6 +727,8 @@ interface BlockContext {
   page: number;
   hasChannels: boolean;
   read: BlockRead;
+  /** The request asked for WP10 source geometry (`?geometry=1`). Absent on the unknown-block paths. */
+  geometry?: boolean;
 }
 
 /** What a param's slot of the read holds (a wire value), or the reason it holds nothing usable. */
@@ -733,15 +811,11 @@ function paramMetaOf(e: ParamEntry): ParamMeta {
   };
 }
 
-/** A layout button symbol `<F>_BTN_<X><n>` and the served param `<F>_<X><n>` it presses (`CABINET_BTN_MUTE1` →
- *  `CABINET_MUTE1`). The button's own `paramId` is an editor pseudo id and stays as it is. */
-const BUTTON_SYMBOL = /^([A-Z0-9]+)_BTN_([A-Z]+\d*)$/;
-
 /** Layout widgets that only display a value (a button is excluded: a scene-ignore button writes its param). */
 const DISPLAY_ONLY_WIDGETS: ReadonlySet<string> = new Set(['meter', 'readout', 'label', 'graph', 'spacer']);
 
-/** A copy of `layout` with every control passed through `fn`. A control `fn` returns as it is stays shared, and
- *  so does every row, page and layout in which nothing changed. */
+/** A copy of `layout` with every control (its rows' AND its page-level ones) passed through `fn`. A control `fn`
+ *  returns as it is stays shared, and so does every row, page and layout in which nothing changed. */
 function mapLayoutControls(layout: DeviceLayout, fn: (c: DeviceLayoutControl) => DeviceLayoutControl): DeviceLayout {
   let touched = false;
   const pages = layout.pages.map((page) => {
@@ -757,11 +831,31 @@ function mapLayoutControls(layout: DeviceLayout, fn: (c: DeviceLayoutControl) =>
       pageTouched = true;
       return { ...row, controls };
     });
+    let pageControls = page.pageControls;
+    if (pageControls) {
+      const before = pageControls;
+      const mapped = before.map(fn);
+      if (mapped.some((c, i) => c !== before[i])) {
+        pageControls = mapped;
+        pageTouched = true;
+      }
+    }
     if (!pageTouched) return page;
     touched = true;
-    return { ...page, rows };
+    return { ...page, rows, ...(pageControls ? { pageControls } : {}) };
   });
   return touched ? { ...layout, pages } : layout;
+}
+
+/** The meter controls of a served layout (its rows and its page-level ones), in document order. */
+function layoutMeterControls(layout: DeviceLayout | undefined): DeviceLayoutControl[] {
+  if (!layout) return [];
+  const out: DeviceLayoutControl[] = [];
+  for (const page of layout.pages) {
+    for (const c of page.pageControls ?? []) if (c.widget === 'meter') out.push(c);
+    for (const row of page.rows) for (const c of row.controls) if (c.widget === 'meter') out.push(c);
+  }
+  return out;
 }
 
 /** The fn 0x13 status dump read: effect id → bypass flag and active channel (0-3). */
@@ -804,6 +898,12 @@ class Gen3Driver implements DeviceDriver {
       // Read-only block visuals (blockParams `visuals` + stamped layout graph slots): every model this
       // driver serves has a catalog the codec's role tables resolve against.
       blockVisuals: hasBlockVisuals(profile.model),
+      // `paramScope` on the classic block params: the served params the current type/variant does not show.
+      // Needs the codec's block visuals (the same gen-3 trio) and the family editor layouts to classify them.
+      paramScope: hasBlockVisuals(profile.model) && !!profile.editorLayouts,
+      // WP10 source geometry (`?geometry=1`): the device's editor metric tables resolve per-occurrence rects.
+      // Same trio: a model without block visuals has no geometry either.
+      layoutGeometry: hasBlockVisuals(profile.model) && !!profile.editorGeometry,
       supportsSave: true,
       // Live self-describe walk (fn 0x01 DEFINITION/ENUM-LABEL sweep) is HW-verified on the FM3 and
       // shares the gen-3 protocol on the FM9 / Axe-Fx III → the on-connect device-cache build is offered.
@@ -1457,7 +1557,7 @@ class Gen3Driver implements DeviceDriver {
   // (`instanceLimits[slug]` else `defaultInstances`), clamped to the protocol's reserved ID range
   // (`blockInstances`). `page` is the exact effect id (firstId + instance-1).
   blocksCatalog() {
-    const out: { slug: string; family: string; instance: number; name: string; page: number; paramCount: number; typeCount: number }[] = [];
+    const out: { slug: string; family: string; instance: number; name: string; page: number; paramCount: number; typeCount: number; label: string; group: string; sortKey: string; labelSource: 'editor' | 'roster' }[] = [];
     for (const e of effectRoster()) {
       const fam = SLUG_FAMILY[e.slug];
       const paramCount = fam ? (this.#prof.params[fam]?.length ?? 0) : 0;
@@ -1465,7 +1565,12 @@ class Gen3Driver implements DeviceDriver {
       const limit = this.#prof.instanceLimits[e.slug] ?? this.#prof.defaultInstances;
       const n = Math.max(1, Math.min(blockInstances(e.slug), limit));
       for (let i = 0; i < n; i++) {
-        out.push({ slug: e.slug, family: e.slug, instance: i + 1, name: n > 1 ? `${e.name} ${i + 1}` : e.name, page: e.page + i, paramCount, typeCount });
+        out.push({
+          slug: e.slug, family: e.slug, instance: i + 1, name: n > 1 ? `${e.name} ${i + 1}` : e.name,
+          page: e.page + i, paramCount, typeCount,
+          // Quick Build (M8a join table): the editor label/group and its locale-independent sort key.
+          label: e.label, group: e.group, sortKey: e.sortKey, labelSource: e.labelSource
+        });
       }
     }
     return out;
@@ -1495,6 +1600,7 @@ class Gen3Driver implements DeviceDriver {
     const observe = opts?.observe !== false;
     if (observe) this.#watchedEid = eid; // this is the block the user has open → the target the FM3 device-edit poll re-reads
     const generic = opts?.generic === true;
+    const geometry = opts?.geometry === true;
     const codecSlug = slugForEffectId(eid) ?? ''; // audio blocks resolve via the codec
     // virtual effects (GLOBAL=1, Controllers=2, Modifier=3, FC=199) resolve via the profile's effectId map, and so do a
     // block the effect-id table names from the roster only and one the applied document's block map binds
@@ -1521,8 +1627,8 @@ class Gen3Driver implements DeviceDriver {
     const read = generic && family === 'GLOBAL' && !hasChannels && index.positional === false
       ? this.#unreadNonPositional(eid)
       : await this.#readBlock(eid, family, hasChannels, index, observe);
-    const shared = { family, slug, blockName, page, hasChannels, read };
-    return generic ? this.#paramsGeneric(shared, index) : this.#paramsClassic(shared, index);
+    const shared = { family, slug, blockName, page, hasChannels, read, geometry };
+    return generic ? this.#paramsGeneric(shared, index) : this.#paramsClassic(shared, index, eid);
   }
 
   /** A block read that was skipped because its body says nothing about any pid: no values to resolve, and none
@@ -1778,7 +1884,7 @@ class Gen3Driver implements DeviceDriver {
   }
 
   /** The classic response (see blockParams). */
-  #paramsClassic(c: BlockContext, index: BlockIndex): BlockParamsDTO {
+  #paramsClassic(c: BlockContext, index: BlockIndex, eid: number): BlockParamsDTO {
     const { family, slug, hasChannels, read } = c;
     // knobs = every continuous param with a usable range: a float-kind range AND a continuous catalog
     // unit (KNOB_UNITS; this keeps selectors that carry a float-typed range record out of the dial
@@ -1813,9 +1919,13 @@ class Gen3Driver implements DeviceDriver {
         const range = this.#prof.ranges[family]![p.paramId]!;
         const slot = readSlot(read, hasChannels, p.paramId);
         const dec = decodeSelector(range, rawOf(slot, p.paramId));
+        const admitted = floatRowAdmission(this.#prof, family, p);
         const item: EnumParam = {
           id: p.paramId, name: paramLabel(p), value: dec.value,
-          options: this.#enumOptions(family, p.paramId, p.name, dec.lo, dec.hi)
+          // a device label list wins; the discrete-overlay path (CABINET_ZOOM) ships none, so its OFF / ON
+          // labels are synthesized here
+          options: this.#enumOptions(family, p.paramId, p.name, dec.lo, dec.hi, admitted ? synthesizedLabels(this.#prof, family, p) : undefined),
+          ...(admitted ? { admitted } : {})
         };
         const why = typeof slot === 'string' ? slot : dec.inRange ? undefined : 'out-of-range';
         if (why) item.unresolved = why;
@@ -1861,7 +1971,41 @@ class Gen3Driver implements DeviceDriver {
     // evaluated against the connected firmware (the newest when it is not known).
     const variantPid = variantSelectorPid(this.#prof, family);
     const variantValue = typeId != null ? type?.value : variantPid != null ? selectorAt(variantPid) : undefined;
-    const layout = this.#prof.layoutFor(family, variantValue, selectors, this.#layoutFirmware());
+    // The selector that actually keys the variant (selectVariant): the folded one, else the type, else the family's
+    // variant selector. A read that never resolved it leaves the variant a guess — another type's pages — so no
+    // `paramScope` is served then (see below).
+    const variantSelectorName = this.#prof.editorLayouts?.[family]?.variants.find((v) => v.selectorParamName)?.selectorParamName;
+    const variantKeyPid = variantSelectorName !== undefined ? this.#paramId(family, variantSelectorName) : typeId ?? variantPid;
+    const variantSettled = variantKeyPid !== undefined
+      ? typeof readSlot(read, hasChannels, variantKeyPid) === 'number'
+      : variantSelectorName === undefined;
+    const layout = this.#prof.layoutFor(family, variantValue, selectors, this.#layoutFirmware(), { geometry: c.geometry });
+    // F-16: the classic response binds the layout through the same step the generic one uses — `boundParamId`
+    // for the editor's pseudo-buttons (CABINET_BTN_MUTE1 → CABINET_MUTE1), `crossBlock.effectId` for a
+    // cross-block reference and `unbound`/`movedFrom` where the connected device moved a row, plus the family's
+    // `variantSelector`. Additive keys only: a single-variant layout without such controls comes back as the very
+    // same object (the classic JSON of a block with no pseudo-buttons stays byte-identical).
+    const servedLayout = layout ? this.#servedLayout(layout, family, index, { geometry: c.geometry, selectAt: selectors }) : undefined;
+    // F-18: a layout METER whose param the catalog does not list (a db / knob_0_10 / unverified row) draws
+    // nothing on the client; serve it as a named entry. A meter is display-only, so no range is needed and the
+    // value is read like any dial's (a slot the read does not cover says why).
+    const listed = new Set<number>([...named.map((n) => n.id), ...enums.map((e) => e.id)]);
+    for (const ctl of layoutMeterControls(servedLayout)) {
+      if (ctl.paramId == null || ctl.crossBlock || listed.has(ctl.paramId)) continue;
+      listed.add(ctl.paramId);
+      const slot = readSlot(read, hasChannels, ctl.paramId);
+      // the catalog's display label when it knows the param (a meter symbol such as CABINET_VUMETER is not a
+      // label); the layout's symbol/pid only when the catalog has no definition for it
+      const def = (this.#prof.params[family] ?? []).find((p) => p.paramId === ctl.paramId);
+      const item: NamedParam = {
+        id: ctl.paramId, name: def ? paramLabel(def) : ctl.paramName ?? `P${ctl.paramId}`,
+        ...this.#display(family, ctl.paramId, typeof slot === 'number' ? slot : 0),
+        admitted: 'meter'
+      };
+      const why = typeof slot === 'string' ? slot : typeof slot === 'number' && slot > 65534 ? 'out-of-range' : undefined;
+      if (why) item.unresolved = why;
+      named.push(item);
+    }
     // disambiguate repeated labels within a block (e.g. the cab's 4× "Low Cut", amp's two "Depth")
     // so identical names get a 1/2/3 suffix the UI can tell apart.
     dedupeLabels(named);
@@ -1870,8 +2014,25 @@ class Gen3Driver implements DeviceDriver {
     const blockState: BlockStateDTO = !read.readError ? this.#blockState(family, enums) : { sceneIgnore: null, bypassMode: null, readError: true };
     // ADDITIVE: the read-only displays this block can show, narrowed to its current type/variant (see
     // blockVisualsFor). Last keys, so existing response consumers see the same leading shape.
-    const visuals = blockVisualsFor(this.#prof, family, layout, [...named.map((n) => n.id), ...enums.map((e) => e.id)]);
-    return { block: c.blockName, slug, page: c.page, named, enums, type, layout, blockState, visuals };
+    const visuals = blockVisualsFor(this.#prof, family, servedLayout, [...named.map((n) => n.id), ...enums.map((e) => e.id)]);
+    // ADDITIVE `paramScope`: which served params the block's current type/variant does not show. The block-state
+    // params and the variant selector stay out of both lists (the client already special-cases them), and the
+    // virtual screens keep their whole catalog (no scope), as their editor shows every param. Only a read that
+    // settled the served variant counts: a positional body on a known channel whose variant key was really read.
+    let paramScope: ParamScopeDTO | undefined;
+    if (read.values && servedLayout && !isVirtualEffectId(eid) && read.positional
+      && (!hasChannels || read.channel !== null) && variantSettled) {
+      const facts = blockStateParams(this.#prof.model, family);
+      const exempt = new Set<number>();
+      if (facts.sceneIgnore) exempt.add(facts.sceneIgnore.paramId);
+      if (facts.bypassMode) exempt.add(facts.bypassMode.paramId);
+      if (servedLayout.variantSelector) exempt.add(servedLayout.variantSelector.paramId);
+      paramScope = paramScopeFor(servedLayout, family, [...knobs, ...enumDefs], layoutKnownParamNames(this.#prof, family), exempt);
+    }
+    return {
+      block: c.blockName, slug, page: c.page, named, enums, type, layout: servedLayout, blockState, visuals,
+      ...(paramScope ? { paramScope } : {})
+    };
   }
 
   /** Tag the block's Scene Ignore + Bypass Mode (additive `blockState`, capability `blockState`). WHICH param
@@ -1977,8 +2138,8 @@ class Gen3Driver implements DeviceDriver {
       return selectorAt(pid);
     };
     const variantValue = typeId != null ? type?.value : index.variantPid != null ? selectorAt(index.variantPid) : undefined;
-    let layout = this.#prof.layoutFor(family, variantValue, selectors, this.#layoutFirmware());
-    if (layout) layout = this.#servedLayout(layout, family, index);
+    let layout = this.#prof.layoutFor(family, variantValue, selectors, this.#layoutFirmware(), { geometry: c.geometry });
+    if (layout) layout = this.#servedLayout(layout, family, index, { geometry: c.geometry, selectAt: selectors });
     dedupeLabels(named);
     dedupeLabels(enums);
     return {
@@ -2005,8 +2166,36 @@ class Gen3Driver implements DeviceDriver {
     return this.#ctx.getLayoutFirmware ? this.#ctx.getLayoutFirmware() : this.#ctx.getFirmware?.() ?? null;
   }
 
-  /** The generic response's layout: the editor layout with its controls bound to the params the connected device
-   *  serves (the classic response keeps the editor layout as it is). A control names its param in the family that
+  /** The layout firmware AND where it came from (the registry's `layoutFirmwareInfo`): `running` = this session's
+   *  read of the connected unit, `last-known` = an earlier read of the same unit, `newest` = nothing was read. A ctx
+   *  without the hook reports its running firmware (or `newest`). */
+  #layoutFirmwareInfo(): { firmware: LayoutFirmware; source: 'running' | 'last-known' | 'newest' } {
+    if (this.#ctx.getLayoutFirmwareInfo) return this.#ctx.getLayoutFirmwareInfo();
+    const firmware = this.#layoutFirmware();
+    return { firmware, source: firmware ? 'running' : 'newest' };
+  }
+
+  /** The selector that re-picks this family's layout variant, when there is more than one keyed variant: the
+   *  variant's folded `selectorParamName` (DELAY_TYPE, FILTER_TYPE, …) resolved to its catalog param, else the
+   *  family's variant selector (MULTITAP_BASETYPE / PLEX_BASETYPE / CABINET_MODE). Absent for a single variant,
+   *  for a family whose selector is just its block TYPE (the header's retype palette), or a family with only
+   *  unconditional (value-less) variants (PEQ, the amp). */
+  #variantSelector(family: string): DeviceLayout['variantSelector'] {
+    const block = this.#prof.editorLayouts?.[family];
+    if (!block || block.variants.length < 2 || !block.variants.some((v) => v.value != null)) return undefined;
+    const selectorName = block.variants.find((v) => v.selectorParamName)?.selectorParamName;
+    const pid = selectorName !== undefined ? this.#paramId(family, selectorName) : variantSelectorPid(this.#prof, family);
+    if (pid === undefined) return undefined;
+    // the TYPE param is not a variant selector: the client re-lays the block on a retype, not on this
+    if (pid === typeSelectorPid(this.#prof, family)) return undefined;
+    const def = (this.#prof.params[family] ?? []).find((p) => p.paramId === pid);
+    return def ? { paramName: def.name, paramId: pid } : undefined;
+  }
+
+  /** A layout with its controls bound to the params the connected device serves — both routes use it (the classic
+   *  response keeps its shape; the binding keys are additive). GEN-3 ONLY: the gen-2, AM4 and VP4 drivers build
+   *  their own block-params responses and never reach this step (pinned by block-params-v2.test.ts case 27).
+   *  A control names its param in the family that
    *  owns it: its cross-block reference's family (`crossBlock.family`), else the layout's own family.
    *  - A button control (`<F>_BTN_<X><n>`, an editor pseudo id) gains `boundParamId`: the served param it presses.
    *  - A control whose catalog name now sits at another pid of the owning family (the name followed its row) is
@@ -2021,10 +2210,15 @@ class Gen3Driver implements DeviceDriver {
    *    param on this device (#crossBlockOwners), or null where there is none to address (modifier slots, preset-level
    *    data, a family without an effect id, an instance the device does not have). A write to that block keeps every
    *    guard its own address has (GLOBAL's setup writes are persistent; #guardParamWrite).
+   *  - A family with more than one keyed variant gains `variantSelector` (a selector other than the block TYPE
+   *    whose value re-picks the variant; see #variantSelector), so the client re-fetches when the user changes it.
    *  A reference that did not resolve to a family, a reference into another family that does not name that family's
    *  catalog param at its catalog pid, pseudo ids and names that did not move keep their binding. Every control that
    *  changes is a copy; the profile's layout objects are never modified. */
-  #servedLayout(layout: DeviceLayout, family: string, index: BlockIndex): DeviceLayout {
+  #servedLayout(
+    layout: DeviceLayout, family: string, index: BlockIndex,
+    opts: { geometry?: boolean; selectAt?: SelectorValues } = {},
+  ): DeviceLayout {
     type Owner = { index: BlockIndex; defByName: ReadonlyMap<string, ParamDef>; catalogRows: Readonly<Record<number, RangeDef>> };
     const owners = new Map<string, Owner | null>();
     const ownerOf = (fam: string): Owner | null => {
@@ -2070,12 +2264,76 @@ class Gen3Driver implements DeviceDriver {
       const row = owner.catalogRows[def.paramId];
       return row && isInformativeRow(row) && !row.synthetic && !DISPLAY_ONLY_WIDGETS.has(c.widget) ? { ...c, unbound: true } : c;
     };
-    return mapLayoutControls(layout, (c) => {
-      const out = bound(c);
-      if (!out.crossBlock) return out;
-      ownerEid ??= this.#crossBlockOwners();
-      return { ...out, crossBlock: { ...out.crossBlock, effectId: ownerEid(out.crossBlock) } };
+    // The controls whose binding changed (params moved, unbound, a button bound, a cross-block owner resolved):
+    // the served revision's binding signature is exactly their identity before/after (T7).
+    const changed: DeviceLayoutControl[] = [];
+    const out = mapLayoutControls(layout, (c) => {
+      const boundCtl = bound(c);
+      let next: DeviceLayoutControl = boundCtl;
+      if (boundCtl.crossBlock) {
+        ownerEid ??= this.#crossBlockOwners();
+        next = { ...boundCtl, crossBlock: { ...boundCtl.crossBlock, effectId: ownerEid(boundCtl.crossBlock) } };
+      }
+      if (next !== c) changed.push(next);
+      return next;
     });
+    const variantSelector = this.#variantSelector(family);
+    const shaped = variantSelector ? { ...out, variantSelector } : out;
+    return opts.geometry === true ? this.#stampGeometry(shaped, family, changed, opts.selectAt, layout) : shaped;
+  }
+
+  /** WP10 (`?geometry=1` only): the served `selection` (family + variant + page ids, the firmware it was resolved
+   *  on, the selector ordinals that picked it) and the compile-relevant `revision` over the family revision, the
+   *  geometry schema/resolver versions, the selection, the firmware level and the binding signature (T7).
+   *  `resolvedFrom` is the layout `layoutFrom` returned (before the binding copies), whose non-enumerable field
+   *  says which firmware LEVEL it actually resolved at: a connected firmware with no variant falls back to the
+   *  newest level, which is reported as `firmwareSource: 'newest'` and digested at that level. */
+  #stampGeometry(
+    layout: DeviceLayout, family: string, changed: DeviceLayoutControl[], selectAt?: SelectorValues, resolvedFrom: DeviceLayout = layout,
+  ): DeviceLayout {
+    const info = this.#layoutFirmwareInfo();
+    const resolved = layoutResolvedFirmwareLevel(resolvedFrom);
+    const fellBack = resolved !== undefined && resolved !== layoutFirmwareLevel(info.firmware);
+    const effective: { firmware: LayoutFirmware; source: 'running' | 'last-known' | 'newest' } =
+      fellBack ? { firmware: null, source: 'newest' } : info;
+    const selectors: Record<string, number | null> = {};
+    for (const name of this.#selectorNames(family)) selectors[name] = selectAt?.(name) ?? null;
+    const selection = {
+      id: layoutDigest([family, layout.variantName, layout.variantValue, layout.pages.map((p) => p.id ?? p.name)]),
+      firmware: effective.firmware,
+      firmwareSource: effective.source,
+      variantName: layout.variantName,
+      variantValue: layout.variantValue,
+      selectors,
+    };
+    const bindingSignature = changed.map((c) => [
+      c.oid ?? null, c.paramId, c.boundParamId ?? null, c.movedFrom ?? null, c.unbound ?? null, c.crossBlock?.effectId ?? null,
+    ]);
+    const revision = layoutDigest([
+      this.#prof.editorLayouts?.[family]?.revision ?? null,
+      EDITOR_GEOMETRY_SCHEMA,
+      EDITOR_GEOMETRY_RESOLVER,
+      selection.id,
+      layoutFirmwareLevel(effective.firmware),
+      bindingSignature,
+    ]);
+    return { ...layout, selection, revision };
+  }
+
+  /** Every selector that can re-pick a page or variant of `family`, by catalog symbol: the folded + page-level
+   *  selector names, the family's variant selector and its type selector. */
+  #selectorNames(family: string): string[] {
+    const names = new Set<string>();
+    for (const v of this.#prof.editorLayouts?.[family]?.variants ?? []) {
+      if (v.selectorParamName) names.add(v.selectorParamName);
+      for (const p of v.pages) if (p.selectorParamName) names.add(p.selectorParamName);
+    }
+    const variantName = this.#variantSelector(family)?.paramName;
+    if (variantName) names.add(variantName);
+    const typePid = typeSelectorPid(this.#prof, family);
+    const typeName = (this.#prof.params[family] ?? []).find((p) => p.paramId === typePid)?.name;
+    if (typeName) names.add(typeName);
+    return [...names];
   }
 
   /** The owning effect id of a layout's cross-block reference on this device (codec `crossBlockEffectId`:
@@ -2576,10 +2834,11 @@ class Gen3Driver implements DeviceDriver {
   }
 
   /** Build dropdown options for the enum param over the ordinals `min..max`. A label is the device's own list
-   * (the editor cache) at `v - min`, else fractal-midi's enum overlay (matched by device param name) where
-   * known, else the bare ordinal. */
-  #enumOptions(family: string, paramId: number, name: string, min: number, max: number): EnumOption[] {
-    return buildEnumOptions(min, max, this.#prof.enumLabelsFor(family, paramId), resolveEnumValues(name)?.values).options;
+   * (the editor cache) at `v - min`, else the overlay list a caller synthesizes (`synth`, the discrete-overlay
+   * float-row path's OFF / ON), else fractal-midi's enum overlay (matched by device param name) where known,
+   * else the bare ordinal. */
+  #enumOptions(family: string, paramId: number, name: string, min: number, max: number, synth?: readonly string[]): EnumOption[] {
+    return buildEnumOptions(min, max, this.#prof.enumLabelsFor(family, paramId) ?? synth, resolveEnumValues(name)?.values).options;
   }
 
   /** Map a raw 0..65534 wire value to {value, norm, unit, min, max, log} via the device-true FM3 range.

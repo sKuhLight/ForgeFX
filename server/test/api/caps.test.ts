@@ -21,7 +21,7 @@ import { buildTestApp, firmwareVersionReply } from '../helpers/api.js';
 import { catalogBuilt } from '../helpers/catalogProfile.js';
 import { MockTransport, handshakeReply, isIdentifyBroadcast, assert, assertEqual } from '../helpers/mock.js';
 
-export const CAPS_CASE_COUNT = 16;
+export const CAPS_CASE_COUNT = 20;
 
 type Caps = {
   slotModel: string;
@@ -46,6 +46,10 @@ type Caps = {
   deviceParams: boolean;
   virtualEffects: { eid: number; slug: string; name: string }[];
   blockState: boolean;
+  metronome?: { read: boolean; write: boolean };
+  graphCurves: boolean;
+  paramScope: boolean;
+  layoutGeometry: boolean;
   telemetryControl: boolean;
   supportsSave: boolean;
 };
@@ -95,6 +99,9 @@ function checkGen3Common(caps: Caps, label: string, fullCapture = true): void {
   assertEqual(caps.virtualEffects.length, 4, `${label} virtualEffects (Setup/Controllers/Modifier/FC)`);
   assertEqual(caps.virtualEffects.map((v) => v.eid).join(','), '1,2,3,199', `${label} virtualEffects eids`);
   assertEqual(caps.blockState, true, `${label} blockState (Scene Ignore + Bypass Mode on block params)`);
+  assertEqual(JSON.stringify(caps.metronome), JSON.stringify({ read: true, write: true }), `${label} metronome (GLOBAL toggle/levels + CONTROLLERS tempo rows)`);
+  assertEqual(caps.paramScope, true, `${label} paramScope (served params the current type/variant does not show)`);
+  assertEqual(caps.layoutGeometry, true, `${label} layoutGeometry (WP10 source geometry on ?geometry=1)`);
   assertEqual(caps.telemetryControl, true, `${label} telemetryControl (registry-level cadence-mode control)`);
 }
 
@@ -107,7 +114,85 @@ function checkBlockStateOrdering(caps: Caps, label: string): void {
   assertEqual(keys[at + 1], 'blockVisuals', `${label} blockState precedes blockVisuals`);
   assertEqual(keys[at + 2], 'looperTelemetry', `${label} blockVisuals precedes looperTelemetry`);
   assertEqual(keys[at + 3], 'definitions', `${label} looperTelemetry precedes definitions`);
-  assertEqual(keys[at + 4], 'telemetryControl', `${label} definitions precede telemetryControl`);
+  // metronome is absent (undefined → dropped from JSON) on the non-gen-3 families; graphCurves follows it
+  // (or definitions when it is absent) and still precedes the registry-only telemetryControl.
+  const metronomeAt = keys.indexOf('metronome');
+  if (metronomeAt >= 0) {
+    assertEqual(metronomeAt, at + 4, `${label} definitions precede metronome`);
+    assertEqual(keys[metronomeAt + 1], 'graphCurves', `${label} metronome precedes graphCurves`);
+    assertEqual(keys[metronomeAt + 2], 'paramScope', `${label} graphCurves precedes paramScope`);
+    assertEqual(keys[metronomeAt + 3], 'layoutGeometry', `${label} paramScope precedes layoutGeometry`);
+    assertEqual(keys[metronomeAt + 4], 'telemetryControl', `${label} layoutGeometry precedes telemetryControl`);
+  } else {
+    assertEqual(keys[at + 4], 'graphCurves', `${label} definitions precede graphCurves`);
+    assertEqual(keys[at + 5], 'paramScope', `${label} graphCurves precedes paramScope`);
+    assertEqual(keys[at + 6], 'layoutGeometry', `${label} paramScope precedes layoutGeometry`);
+    assertEqual(keys[at + 7], 'telemetryControl', `${label} layoutGeometry precedes telemetryControl`);
+  }
+}
+
+// The device's own block-graph traces (the cab Align IRs) come from the FM3 only: its driver holds the
+// telemetry cap AND the blockCurve method. Every other model says false, so Axis never asks for a trace
+// where the route would answer 501.
+async function graphCurves(): Promise<void> {
+  for (const [modelId, name, want] of [
+    [0x11, 'FM3', true],
+    [0x12, 'FM9', false],
+    [0x10, 'Axe-Fx III', false],
+    [0x15, 'AM4', false],
+    [0x14, 'VP4', false],
+    [0x01, 'gen-1', false],
+    [0x07, 'Axe-Fx II', false]
+  ] as const) {
+    const { caps, app } = await fetchCaps(modelId);
+    try {
+      assertEqual(caps.graphCurves, want, `${name} graphCurves (the cab Align IR traces)`);
+    } finally {
+      await app.close();
+    }
+  }
+}
+
+// `paramScope` needs both the codec's gen-3 block visuals and the family editor layouts, so only the gen-3
+// grid trio carries it; every other family says false, so Axis never reads a scope where none is served.
+async function paramScope(): Promise<void> {
+  for (const [modelId, name, want] of [
+    [0x11, 'FM3', true],
+    [0x12, 'FM9', true],
+    [0x10, 'Axe-Fx III', true],
+    [0x15, 'AM4', false],
+    [0x14, 'VP4', false],
+    [0x01, 'gen-1', false],
+    [0x07, 'Axe-Fx II', false]
+  ] as const) {
+    const { caps, app } = await fetchCaps(modelId);
+    try {
+      assertEqual(caps.paramScope, want, `${name} paramScope (served params the current type/variant does not show)`);
+    } finally {
+      await app.close();
+    }
+  }
+}
+
+// `layoutGeometry` needs the device's editor geometry AND its block visuals: the gen-3 grid trio only. Every
+// other family says false, so Axis only asks for `?geometry=1` where the server can answer.
+async function layoutGeometry(): Promise<void> {
+  for (const [modelId, name, want] of [
+    [0x11, 'FM3', true],
+    [0x12, 'FM9', true],
+    [0x10, 'Axe-Fx III', true],
+    [0x15, 'AM4', false],
+    [0x14, 'VP4', false],
+    [0x01, 'gen-1', false],
+    [0x07, 'Axe-Fx II', false]
+  ] as const) {
+    const { caps, app } = await fetchCaps(modelId);
+    try {
+      assertEqual(caps.layoutGeometry, want, `${name} layoutGeometry (WP10 source geometry on ?geometry=1)`);
+    } finally {
+      await app.close();
+    }
+  }
 }
 
 async function fm3(): Promise<void> {
@@ -200,6 +285,7 @@ async function am4(): Promise<void> {
     assert(Array.isArray(caps.virtualEffects) && caps.virtualEffects.length === 0, 'AM4 virtualEffects empty');
     assertEqual(caps.blockState, false, 'AM4 blockState (no Scene Ignore / bypass-mode tagging)');
     checkBlockStateOrdering(caps, 'AM4');
+    assertEqual(caps.metronome, undefined, 'AM4 metronome absent (no GLOBAL rows in its catalog)');
     assertEqual(caps.telemetryControl, true, 'AM4 telemetryControl');
     assertEqual(caps.supportsSave, true, 'AM4 supportsSave (curated key intact)');
     // 2026-07-08: HW-009 (amp/drive/reverb/delay only) was superseded — every AM4 block has an
@@ -248,6 +334,7 @@ async function gen1(): Promise<void> {
     assertEqual(caps.deviceParams, false, 'gen1 deviceParams');
     assert(Array.isArray(caps.virtualEffects) && caps.virtualEffects.length === 0, 'gen1 virtualEffects empty');
     assertEqual(caps.blockState, false, 'gen1 blockState');
+    assertEqual(caps.metronome, undefined, 'gen1 metronome absent');
     // telemetryControl is registry-level (route availability), so it's true even on the read-only gen-1.
     assertEqual(caps.telemetryControl, true, 'gen1 telemetryControl (registry-level)');
     assertEqual(caps.supportsSave, false, 'gen1 supportsSave');
@@ -332,6 +419,7 @@ async function vp4(): Promise<void> {
   try {
     assertEqual(device.modelId, 0x14, 'VP4 modelId');
     assertEqual(caps.blockState, false, 'VP4 blockState (writes not decoded)');
+    assertEqual(caps.metronome, undefined, 'VP4 metronome absent');
     checkBlockStateOrdering(caps, 'VP4');
   } finally {
     await app.close();
@@ -596,11 +684,14 @@ async function definitionsKeyOrder(): Promise<void> {
       // slotCount (grid models) and grid (linear ones) are undefined, hence absent from the JSON; every other key is always there
       const previous = PREVIOUS_GRID_CAPS_KEYS.filter((k) => keys.includes(k) || (k !== 'slotCount' && k !== 'grid'));
       // the block-editor additions are appended after virtualEffects (additive-only, in this order)
-      const ADDED = ['blockState', 'blockVisuals', 'looperTelemetry', 'definitions'];
+      const ADDED = ['blockState', 'blockVisuals', 'looperTelemetry', 'definitions', 'metronome', 'graphCurves', 'paramScope', 'layoutGeometry'];
       assertEqual(keys.filter((k) => !ADDED.includes(k)).join(','), previous.join(','), `${name}: every previous key keeps its place, none is added or dropped`);
+      const tail = keys.slice(keys.indexOf('virtualEffects') + 1).join(',');
       assertEqual(
-        keys.slice(keys.indexOf('virtualEffects') + 1).join(','),
-        'blockState,blockVisuals,looperTelemetry,definitions,telemetryControl,supportsSave',
+        tail,
+        keys.includes('metronome')
+          ? 'blockState,blockVisuals,looperTelemetry,definitions,metronome,graphCurves,paramScope,layoutGeometry,telemetryControl,supportsSave'
+          : 'blockState,blockVisuals,looperTelemetry,definitions,graphCurves,paramScope,layoutGeometry,telemetryControl,supportsSave',
         `${name}: the block-editor keys follow virtualEffects, definitions before telemetryControl`
       );
       // spotCheck (M4) is appended after portable: additive-only
@@ -803,6 +894,9 @@ export async function runCapsTests(): Promise<void> {
   await am4();
   await gen1();
   await vp4();
+  await graphCurves();
+  await paramScope();
+  await layoutGeometry();
   await fullCaptureFirmwareGate();
   await definitionsGenericFlag();
   await definitionsCatalogFirmware();

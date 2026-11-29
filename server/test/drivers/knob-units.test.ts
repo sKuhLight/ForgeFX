@@ -231,9 +231,20 @@ export async function runKnobUnitsTests(): Promise<void> {
       const classic = await driver.blockParams(eid);
       const generic = await driver.blockParams(eid, { generic: true });
       const genericNamed = new Set(generic.named.map((n) => n.id));
-      for (const n of classic.named) assert(genericNamed.has(n.id), `${dev.key} ${slug} ${n.name} (pid ${n.id}): a classic dial is a generic dial too`);
+      for (const n of classic.named) {
+        // F-18 adds a layout METER's param to `named` (display-only: the meter tile reads it like a dial).
+        // The generic response lists ROWS, not layout widgets, so such an entry is legitimately absent
+        // there — but it must really be a meter control of this layout.
+        if (n.admitted === 'meter') {
+          const meters = (classic.layout?.pages ?? []).flatMap((pg) => [...(pg.pageControls ?? []), ...pg.rows.flatMap((r) => r.controls)]).filter((c) => c.widget === 'meter' && c.paramId === n.id);
+          assert(meters.length > 0, `${dev.key} ${slug} ${n.name} (pid ${n.id}): admitted as a meter, so the layout must draw a meter with it`);
+          continue;
+        }
+        assert(genericNamed.has(n.id), `${dev.key} ${slug} ${n.name} (pid ${n.id}): a classic dial is a generic dial too`);
+      }
+      const classicDials = classic.named.filter((n) => n.admitted === undefined).length;
       for (const n of generic.named) assertEqual(n.kind, 'float', `${dev.key} ${slug} ${n.name}: no enum row among the dials`);
-      assert(generic.named.length >= classic.named.length, `${dev.key} ${slug}: the generic response lists at least the classic dials`);
+      assert(generic.named.length >= classicDials, `${dev.key} ${slug}: the generic response lists at least the classic dials`);
     }
   }
   console.log('  drivers/knob-units: every classic dial of amp / cab / reverb / delay is a generic dial on FM3, FM9 and III; no enum row is');
@@ -253,6 +264,7 @@ export async function runKnobUnitsTests(): Promise<void> {
       const generic = await driver.blockParams(eid, { generic: true });
       const byId = new Map(generic.named.map((n) => [n.id, n] as const));
       for (const c of classic.named) {
+        if (c.admitted === 'meter') continue; // F-18: a layout meter is not a dial (case 9 covers that entry)
         const where = `${dev.key} ${slug} ${c.name} (pid ${c.id})`;
         assert(!('unitSource' in c) && !('taperSource' in c), `${where}: the classic response carries no source fields`);
         const g = byId.get(c.id)!;

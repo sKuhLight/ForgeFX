@@ -32,6 +32,7 @@
     "family": "CABINET",
     "pages": [
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1188,325"},
         "fw": {"gtet":"6,03"},
         "name": "Cab",
         "pageControls": [
@@ -43,7 +44,8 @@
             "rawWidget": "dropdown1Tight",
             "widget": "dropdown"
           },
-          {"graphKey":"dynaCab","label":"DynaCab mic","paramId":null,"paramName":null,"rawWidget":"graph_cab","widget":"graph"}
+          {"graphKey":"dynaCab","label":"DynaCab mic","paramId":null,"paramName":null,"rawWidget":"graph_cab","widget":"graph"},
+          {"graphKey":"dynaCab2","label":"DynaCab mic 2","paramId":null,"paramName":null,"rawWidget":"graph_cab","widget":"graph"}
         ],
         "pageNum": 0,
         "rows": [
@@ -56,6 +58,7 @@
                 "paramName": "CABINET_DYNACAB_TYPE1",
                 "placement": {"positionExact":"359,25"},
                 "rawWidget": "dropdownCabDyna",
+                "size": {"h":1,"w":2},
                 "widget": "dropdown"
               },
               {"label":"Mic","paramId":65284,"paramName":"CABINET_LABEL1","placement":{"positionExact":"320,58"},"rawWidget":"labelBold","widget":"label"},
@@ -65,6 +68,7 @@
                 "paramName": "CABINET_DYNACAB_MIC1",
                 "placement": {"positionExact":"359,58"},
                 "rawWidget": "dropdownCabDyna",
+                "size": {"h":1,"w":2},
                 "widget": "dropdown"
               },
               {
@@ -83,6 +87,7 @@
                 "paramName": "CABINET_DYNACAB_R1",
                 "placement": {"positionExact":"310,96"},
                 "rawWidget": "dynaCabControl",
+                "size": {"h":1,"w":3},
                 "widget": "unknown"
               },
               {"label":"Pan","paramId":12,"paramName":"CABINET_PAN1","placement":{"positionExact":"564,91"},"rawWidget":"knobMiniReadout","widget":"knob"},
@@ -143,6 +148,7 @@
                 "paramName": "CABINET_DYNACAB_TYPE2",
                 "placement": {"positionExact":"791,25"},
                 "rawWidget": "dropdownCabDyna",
+                "size": {"h":1,"w":2},
                 "widget": "dropdown"
               },
               {"label":"Mic","paramId":65285,"paramName":"CABINET_LABEL2","placement":{"positionExact":"752,58"},"rawWidget":"labelBold","widget":"label"},
@@ -152,6 +158,7 @@
                 "paramName": "CABINET_DYNACAB_MIC2",
                 "placement": {"positionExact":"791,58"},
                 "rawWidget": "dropdownCabDyna",
+                "size": {"h":1,"w":2},
                 "widget": "dropdown"
               },
               {
@@ -170,6 +177,7 @@
                 "paramName": "CABINET_DYNACAB_R2",
                 "placement": {"positionExact":"740,96"},
                 "rawWidget": "dynaCabControl",
+                "size": {"h":1,"w":3},
                 "widget": "unknown"
               },
               {"label":"Pan","paramId":13,"paramName":"CABINET_PAN2","placement":{"positionExact":"994,91"},"rawWidget":"knobMiniReadout","widget":"knob"},
@@ -234,9 +242,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1179,"y":50},"name":"LAYOUT_MIXER1","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Preamp",
         "pageControls": [
           {"label":"TONE","paramId":null,"paramName":null,"placement":{"positionExact":"305,209"},"rawWidget":"sectionLabel","widget":"label"},
@@ -269,7 +279,7 @@
               {"label":"Saturation","paramId":34,"paramName":"CABINET_BIAS","rawWidget":"knob","widget":"knob"},
               {"label":"","paramId":null,"paramName":null,"rawWidget":"spacer","widget":"spacer"},
               {"label":"","paramId":null,"paramName":null,"rawWidget":"spacer","widget":"spacer"},
-              {"label":"VU","paramId":61,"paramName":"CABINET_VUMETER","rawWidget":"meterVuVert","widget":"meter"}
+              {"label":"VU","paramId":61,"paramName":"CABINET_VUMETER","rawWidget":"meterVuVert","size":{"h":2,"w":1},"widget":"meter"}
             ],
             "section": "parameters"
           },
@@ -318,9 +328,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1094,"y":50},"name":"LAYOUT_MIXER2","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Room/Air",
         "pageControls": [
           {"label":"ROOM","paramId":null,"paramName":null,"placement":{"positionExact":"305,29"},"rawWidget":"sectionLabel","widget":"label"},
@@ -366,9 +378,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1094,"y":50},"name":"LAYOUT_MIXER2","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1188,325"},
         "fw": {"gtet":"6,03"},
         "name": "Align",
         "pageNum": 3,
@@ -384,6 +398,8 @@
                 "paramName": null,
                 "placement": {"positionExact":"305,18"},
                 "rawWidget": "graph_cab_mm",
+                "size": {"h":1,"w":10},
+                "visibleIf": {"anyValue":[0],"paramId":40},
                 "widget": "graph"
               },
               {
@@ -394,6 +410,8 @@
                 "paramName": null,
                 "placement": {"positionExact":"305,18"},
                 "rawWidget": "graph_cabZoom_mm",
+                "size": {"h":1,"w":10},
+                "visibleIf": {"anyValue":[1],"paramId":40},
                 "widget": "graph"
               },
               {"label":"CAB 1","paramId":65284,"paramName":"CABINET_LABEL1","placement":{"positionExact":"303,223"},"rawWidget":"labelBold","widget":"label"},
@@ -403,6 +421,7 @@
                 "paramName": "CABINET_DYNACAB_TYPE1",
                 "placement": {"positionExact":"359,223"},
                 "rawWidget": "dropdownCabDyna",
+                "size": {"h":1,"w":2},
                 "widget": "dropdown"
               },
               {"label":"Mic","paramId":65284,"paramName":"CABINET_LABEL1","placement":{"positionExact":"320,256"},"rawWidget":"labelBold","widget":"label"},
@@ -412,6 +431,7 @@
                 "paramName": "CABINET_DYNACAB_MIC1",
                 "placement": {"positionExact":"359,256"},
                 "rawWidget": "dropdownCabDyna",
+                "size": {"h":1,"w":2},
                 "widget": "dropdown"
               },
               {
@@ -441,6 +461,7 @@
                 "paramName": "CABINET_DYNACAB_TYPE2",
                 "placement": {"positionExact":"576,223"},
                 "rawWidget": "dropdownCabDyna",
+                "size": {"h":1,"w":2},
                 "widget": "dropdown"
               },
               {"label":"Mic","paramId":65285,"paramName":"CABINET_LABEL2","placement":{"positionExact":"537,256"},"rawWidget":"labelBold","widget":"label"},
@@ -450,6 +471,7 @@
                 "paramName": "CABINET_DYNACAB_MIC2",
                 "placement": {"positionExact":"576,256"},
                 "rawWidget": "dropdownCabDyna",
+                "size": {"h":1,"w":2},
                 "widget": "dropdown"
               },
               {
@@ -493,10 +515,12 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1179,"y":50},"name":"LAYOUT_MIXER1","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       }
     ],
     "variantName": "1",
+    "variantSelector": {"paramId":31,"paramName":"CABINET_MODE"},
     "variantValue": "1"
   },
   "named": [

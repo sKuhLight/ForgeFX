@@ -43,7 +43,7 @@ import * as contribution from './services/cacheContribution.js';
 import * as definitionsFile from './services/definitionsFile.js';
 import * as blockProbe from './services/blockProbe.js';
 import * as store from './store.js';
-import { createUnifiedHandlers, genericFlag } from './runtime/handlers.js';
+import { createUnifiedHandlers, genericFlag, geometryFlag } from './runtime/handlers.js';
 import { putStoreDoc } from './runtime/services.js';
 import { FORBIDDEN_COLLECTION_BODY, isPrivateCollection, isWriteProtectedCollection } from './runtime/storeAccess.js';
 import { registerLocalRoutes } from './localStore.js';
@@ -146,10 +146,11 @@ export async function buildApp(registry: DeviceRegistry, opts: AppOptions = {}):
   // The unified handler bodies + capability gate — shared with the runtime router (see handlers.ts).
   const {
     driver, unsupported,
-    gridH, presetGridH, presetSummaryH, presetParamsH, blocksH, sceneStateH, blockParamsH, setParamH, bypassH, sceneSetH,
+    gridH, presetGridH, presetSummaryH, presetParamsH, blocksH, sceneStateH, blockParamsH, layoutDiagH, setParamH, bypassH, sceneSetH,
     presetSelectH, presetStoreH, presetNameH, locationsH,
     backupH, restoreH, fwValidateH, deviceParamH, modModelH,
     telemetryConfigH, telemetrySetH,
+    metronomeH, metronomeSetH,
     decodeH, decodeBytes, definitionsDiffH
   } = createUnifiedHandlers(registry);
 
@@ -649,14 +650,19 @@ export async function buildApp(registry: DeviceRegistry, opts: AppOptions = {}):
 
   // ── live block params (addressed by the placed block's canonical address `addr`: gen-3 = the
   //    effect id, AM4 = the block's pidLow — exactly what each device's grid/blocks report) ──
-  app.get<{ Params: { eid: string }; Querystring: { observe?: string; generic?: string | string[] } }>(
+  app.get<{ Params: { eid: string }; Querystring: { observe?: string; generic?: string | string[]; geometry?: string | string[] } }>(
     '/preset/blocks/:eid/params',
     async (req, reply) =>
       blockParamsH(reply, Number(req.params.eid), {
         observe: req.query.observe !== '0',
-        generic: genericFlag(req.query.generic)
+        generic: genericFlag(req.query.generic),
+        // only on: the plain request hands the driver exactly the opts it always did (the parity suite pins them)
+        ...(geometryFlag(req.query.geometry) ? { geometry: true } : {})
       })
   );
+  // WP10 development dump of a block's resolved source geometry (dev hooks only: 403 without FORGEFX_DEV_HOOKS=1,
+  // never in production). Mirrored by the runtime router.
+  app.get<{ Params: { eid: string } }>('/diag/layout/:eid', async (req, reply) => layoutDiagH(reply, Number(req.params.eid)));
   app.put<{ Params: { eid: string; paramId: string }; Body: { value: number; continuous?: boolean } }>(
     '/preset/blocks/:eid/params/:paramId',
     async (req, reply) => setParamH(reply, Number(req.params.eid), Number(req.params.paramId), req.body.value, req.body.continuous ?? true)
@@ -711,6 +717,14 @@ export async function buildApp(registry: DeviceRegistry, opts: AppOptions = {}):
     if (!d.tapTempo) return unsupported(reply, 'tapTempo');
     return d.tapTempo();
   });
+  // GLOBAL metronome (capability `metronome`): toggle + three output levels (block 1) with tempo and
+  // tempo-to-use (block 2). GET answers `{supported:true, values:null}` on an unresolved read; PUT is a
+  // partial patch written sequentially through setParam (GLOBAL's persistent-write guard applies).
+  app.get('/metronome', async (_req, reply) => metronomeH(reply));
+  app.put<{ Body: { enabled?: boolean; levels?: { paramId: number; value: number }[]; tempo?: number; tempoToUse?: number } }>(
+    '/metronome',
+    async (req, reply) => metronomeSetH(reply, req.body)
+  );
   app.get('/scene', async (_req, reply) => {
     const d = await driver();
     if (!d.getScene) return unsupported(reply, 'scenes');

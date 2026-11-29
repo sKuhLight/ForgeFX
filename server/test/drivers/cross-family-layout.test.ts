@@ -86,9 +86,17 @@ export async function runCrossFamilyLayoutTests(): Promise<void> {
     assert(preset.length > 0 && mod.length > 0, `${p.key}: premise: preset-level and modifier references exist`);
     assert([...preset, ...mod].every((c) => c.crossBlock!.effectId === null), `${p.key}: PRESET and MOD references have no effect id (null)`);
     assert(refs.every((c) => c.crossBlock!.effectId !== undefined), `${p.key}: every reference carries effectId`);
-    // the classic response serves the editor layout as it is: no effect id, no rebinding
-    const text = JSON.stringify(classic.layout);
-    assert(!text.includes('effectId') && !text.includes('movedFrom') && !text.includes('unbound'), `${p.key}: the classic Controllers layout is untouched`);
+    // F-16: the classic response binds the same layout, so it carries the same effect ids — and, because the
+    // shipped profiles have no moved/dropped rows (P1 empty), no control is moved or unbound on either route.
+    const genericCtl = controlsOf(generic.layout);
+    const classicCtl = controlsOf(classic.layout);
+    assertEqual(classicCtl.length, genericCtl.length, `${p.key}: the classic and generic layouts carry the same controls`);
+    classicCtl.forEach((c, i) => {
+      const g = genericCtl[i]!;
+      assertEqual(`${c.paramName}/${c.crossBlock?.effectId}/${c.boundParamId}`, `${g.paramName}/${g.crossBlock?.effectId}/${g.boundParamId}`, `${p.key}: the classic control is bound like the generic one`);
+      assertEqual(`${c.paramId}/${c.movedFrom}/${c.unbound}`, `${g.paramId}/${g.movedFrom}/${g.unbound}`, `${p.key}: no control moved or came unbound on the classic route either`);
+    });
+    assert(!JSON.stringify(classic.layout).includes('movedFrom'), `${p.key}: nothing moved on the shipped profile`);
 
     const fc = await served(p, 199, 'FC');
     const fcRefs = controlsOf(fc.generic.layout).filter((c) => c.crossBlock);
@@ -97,7 +105,7 @@ export async function runCrossFamilyLayoutTests(): Promise<void> {
       assertEqual(c.crossBlock!.effectId, c.crossBlock!.family === 'FC' ? 199 : c.crossBlock!.family === 'GLOBAL' ? 1 : null, `${p.key}: FC page ${c.crossBlock!.effect} → its owning block`);
     }
   }
-  console.log('  drivers/cross-family-layout: Controllers / FC pages — GLOBAL refs → effect id 1 at the GLOBAL pid, FC → 199, PRESET and MOD → null; classic layout untouched (FM3, III)');
+  console.log('  drivers/cross-family-layout: Controllers / FC pages - GLOBAL refs → effect id 1 at the GLOBAL pid, FC → 199, PRESET and MOD → null; the classic route carries the same binding (FM3, III)');
 
   // ---- 2. the Output leveling panel: own family at another instance, and the amp level (FM3 / FM9 / III) ---------
   for (const [p, amps] of [[FM3, ['ID_DISTORT1:58']], [FM9, ['ID_DISTORT1:58', 'ID_DISTORT2:59']], [AXE3, ['ID_DISTORT1:58', 'ID_DISTORT2:59']]] as const) {
@@ -194,13 +202,15 @@ export async function runCrossFamilyLayoutTests(): Promise<void> {
       `meter:${sustain}@COMP:${sustain}#${COMP_EID}`,
       `${moved}:${movedPid + 40}@ROTARY:${movedPid + 40}#${ROTARY_EID}`,
     ].join(' '), 'moved names follow the referenced family\'s rows (movedFrom), a dropped one is unbound (not the meter), a pid mismatch keeps its binding');
-    assertEqual(JSON.stringify(classic.layout), before, 'the classic response serves the layout byte for byte');
+    // F-16: the classic response now runs the same binding step, so it serves the SAME controls (the generic
+    // layout is a copy of the editor layout with these keys added); the editor object itself stays untouched.
+    assertEqual(JSON.stringify(classic.layout), JSON.stringify(generic.layout), 'the classic response carries the same binding as the generic one');
     assertEqual(JSON.stringify(layout), before, 'the served layout object is never modified (the generic one is a copy)');
     // on the bundled catalog nothing moved: only the effect ids are added
     const plain = await served(withLayout(FM3, 'CHORUS', layout), CHORUS_EID, 'CHORUS');
     assert(controlsOf(plain.generic.layout).every((c) => c.movedFrom === undefined && !c.unbound && typeof c.crossBlock!.effectId === 'number'), 'catalog: nothing moved or unbound, every reference addressed');
   }
-  console.log('  drivers/cross-family-layout: FORGEFX-48 — a reference into ROTARY follows the newer firmware\'s shift (pid + movedFrom + crossBlock.paramId), a dropped COMP name is unbound (meters stay bound); classic layout byte-identical, nothing mutated');
+  console.log('  drivers/cross-family-layout: FORGEFX-48 — a reference into ROTARY follows the newer firmware\'s shift (pid + movedFrom + crossBlock.paramId), a dropped COMP name is unbound (meters stay bound); the classic route carries the same binding, nothing mutated');
 
   // ---- 6. GLOBAL references: addressed as effect id 1, under the existing write guard of that address -----------
   {
@@ -231,14 +241,26 @@ export async function runCrossFamilyLayoutTests(): Promise<void> {
   }
   console.log('  drivers/cross-family-layout: GLOBAL refs → effect id 1, unbound when the device dropped the row; writes at eid 1 keep its guards (400 pseudo id, 409 unused slot, nothing sent) and its persistentWrites');
 
-  // ---- 7. the classic layout of every real block with references is the layout the profile resolves ------------
+  // ---- 7. the classic layout of every real block with references is the RESOLVED layout, bound (F-16) ---------
+  // It is no longer the raw editor layout (that object is never modified): the binding step adds `effectId` (and
+  // `boundParamId` where a pseudo-button has a target), so compare against the generic route's layout instead.
   for (const p of [FM3, FM9, AXE3]) {
     for (const [eid, family] of [[2, 'CONTROLLERS'], [199, 'FC']] as const) {
-      const { classic } = await served(p, eid, family);
-      assertEqual(JSON.stringify(classic.layout), JSON.stringify(p.layoutFor(family, undefined, () => undefined)), `${p.key} ${family}: the classic layout is the resolved editor layout`);
+      const { classic, generic } = await served(p, eid, family);
+      assertEqual(JSON.stringify(classic.layout), JSON.stringify(generic.layout), `${p.key} ${family}: the classic layout is the bound resolved layout`);
+      assert(JSON.stringify(p.layoutFor(family, undefined, () => undefined)).indexOf('effectId') < 0, `${p.key} ${family}: the profile's own layout object is never modified`);
     }
   }
-  console.log('  drivers/cross-family-layout: classic Controllers / FC layouts equal the resolved editor layout (FM3, FM9, III)');
+  console.log('  drivers/cross-family-layout: classic Controllers / FC layouts equal the bound resolved layout, the profile object stays untouched (FM3, FM9, III)');
+
+  // ---- 7b. a block WITHOUT pseudo-buttons or cross-block refs keeps its classic layout byte-identical ------
+  for (const p of [FM3, FM9, AXE3]) {
+    const { classic, generic } = await served(p, eidOfSlug('delay'), 'DELAY');
+    const text = JSON.stringify(classic.layout);
+    assertEqual(text, JSON.stringify(generic.layout), `${p.key} DELAY: classic == generic`);
+    assert(!text.includes('boundParamId') && !text.includes('"movedFrom"') && !text.includes('"unbound"') && !text.includes('"effectId"'), `${p.key} DELAY: no binding key where nothing binds (the classic JSON is unchanged)`);
+  }
+  console.log('  drivers/cross-family-layout: a block without pseudo-buttons / refs serves an unchanged classic layout (FM3, FM9, III)');
 
   // ---- 8. the development hook that hides a catalog family: a reference into it addresses nothing ------------
   {

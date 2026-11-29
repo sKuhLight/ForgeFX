@@ -3,7 +3,7 @@
 //
 // The suite pins:
 //   • caps: `blockVisuals` is true on FM3 / FM9 / Axe-Fx III and false on AM4 / gen-1 / gen-2 / VP4, and it
-//     is the LAST key of the extended matrix (additive-only DTO ordering);
+//     directly follows `blockState` (additive-only DTO ordering);
 //   • blockParams() on the shipped profiles serves `visuals` whose every role is the device's OWN paramId
 //     and (monitor roles aside) one of the ids this very response serves, strictly narrowed to the block's
 //     current layout variant (plus the Default variant's controls for an add-on variant that shares no page
@@ -24,7 +24,7 @@ import { createModernFractalCodec, packValue16 } from 'forgefx-midi/gen3/axe-fx-
 import { buildTestApp } from '../helpers/api.js';
 import { MockTransport, assert, assertEqual } from '../helpers/mock.js';
 
-export const BLOCK_VISUALS_CASE_COUNT = 14;
+export const BLOCK_VISUALS_CASE_COUNT = 15;
 
 const AXE3 = 0x10;
 const FM3 = 0x11;
@@ -119,7 +119,7 @@ export async function runBlockVisualsTests(): Promise<void> {
       assertEqual(caps.blockVisuals, want, `0x${model.toString(16)} capabilities.blockVisuals`);
       assertEqual(caps.looperTelemetry, want, `0x${model.toString(16)} capabilities.looperTelemetry`);
       const keys = Object.keys(caps);
-      assertEqual(keys[keys.indexOf('blockState') + 1], 'blockVisuals', `0x${model.toString(16)} blockVisuals directly after blockState (end of the extended matrix)`);
+      assertEqual(keys[keys.indexOf('blockState') + 1], 'blockVisuals', `0x${model.toString(16)} blockVisuals directly after blockState (additive order)`);
     } finally {
       await app.close();
     }
@@ -334,7 +334,7 @@ export async function runBlockVisualsTests(): Promise<void> {
     }
 
     const keys = stampedKeys(amp.layout);
-    assertEqual(keys.join(','), 'Input EQ:inputEq,Output EQ:outputEq', `${prof.key} AMP graph slots (EQ graph on the Input EQ page, graphic Output EQ page-level)`);
+    assertEqual(keys.join(','), 'Speaker:speaker,Input EQ:inputEq,Output EQ:outputEq', `${prof.key} AMP graph slots (impedance on the Speaker page, EQ graph on the Input EQ page, graphic Output EQ page-level)`);
     const outPage = amp.layout?.pages.find((p) => p.name === 'Output EQ');
     const slot = outPage?.pageControls?.find((c) => c.graphKey === 'outputEq');
     assert(slot, `${prof.key} AMP: the Output EQ page carries the graphic slot`);
@@ -402,4 +402,36 @@ export async function runBlockVisualsTests(): Promise<void> {
     }
   }
   console.log('  drivers/block-visuals: GET /preset/blocks/:eid/params carries visuals + stamped layout');
+
+  // ---- Case 10: EQ band shape / slope / centre contract (the route passes the enum labels in) ----
+  {
+    const peq = await readBlock(FM3, eidOf('peq'), 'PEQ', { [pidOf(fm3, 'PEQ', 'PEQ_TYPE1')]: 2 });
+    const eq = visual(peq, 'eq');
+    assert(eq, 'FM3 PEQ: eq served');
+    const bands = eq.bands ?? [];
+    assertEqual(bands.length, 5, 'FM3 PEQ: five bands');
+    assertEqual(bands[0]!.shapes?.join(','), 'lowshelf,bell,lowcut,lowshelf,bell', 'FM3 PEQ band 1 shapes (type 2 = Blocking → low cut by side)');
+    assertEqual(bands[0]!.side, 'low', 'FM3 PEQ band 1 side');
+    assertEqual(bands[0]!.slope, pidOf(fm3, 'PEQ', 'PEQ_LOWSLOPE'), 'FM3 PEQ band 1 slope id');
+    assertEqual(bands[0]!.slopeDbPerOct?.[3], 24, 'FM3 PEQ band 1 slope table (24 dB/oct at ordinal 3)');
+    assertEqual(bands[4]!.side, 'high', 'FM3 PEQ band 5 side');
+    assertEqual(bands[4]!.slope, pidOf(fm3, 'PEQ', 'PEQ_HIGHSLOPE'), 'FM3 PEQ band 5 slope id');
+    assertEqual('shape' in bands[0]!, false, 'FM3 PEQ bands carry no static shape (the band TYPE decides)');
+
+    const geq = await readBlock(FM3, eidOf('geq'), 'GEQ', { [pidOf(fm3, 'GEQ', 'GEQ_TYPE')]: 8 });
+    const geqVisual = visual(geq, 'eq');
+    assert(geqVisual, 'FM3 GEQ type 8: eq served');
+    const geqBands = geqVisual.bands ?? [];
+    assertEqual(geqBands.map((b) => b.label).join(','), 'Low,Low Mid,Mid,High Mid,High', 'FM3 GEQ type 8: page captions');
+    assertEqual(geqBands.map((b) => b.centerHz).join(','), '100,283,800,2263,6400', 'FM3 GEQ type 8: estimated centres');
+    assert(geqBands.every((b) => b.centerEstimated === true), 'FM3 GEQ type 8: the named centres are estimates');
+    assertEqual(geqVisual.qScale, pidOf(fm3, 'GEQ', 'GEQ_MASTERQ'), 'FM3 GEQ: Master Q is the q scale');
+
+    const amp = await readBlock(FM3, eidOf('amp'), 'DISTORT', { [pidOf(fm3, 'DISTORT', 'DISTORT_TYPE')]: 6 });
+    const output = visual(amp, 'outputEq');
+    assertEqual(output?.enable?.param, pidOf(fm3, 'DISTORT', 'DISTORT_EQONOFF'), 'FM3 amp output EQ: on/off enum');
+    assertEqual(output?.enable?.off.join(','), '0', 'FM3 amp output EQ: OFF is ordinal 0');
+    assertEqual(visual(amp, 'inputEq')?.bands[0]!.shapes?.[3], 'tilt', 'FM3 amp input EQ: TILT EQ is type ordinal 3');
+  }
+  console.log('  drivers/block-visuals: EQ band shapes / slopes / graphic centres');
 }

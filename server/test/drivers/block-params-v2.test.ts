@@ -3,6 +3,7 @@
 // on the connected device, values that are `null` with an `unresolved` reason instead of an invented number,
 // classification (kind / widget / write mode), fingerprints, hidden rows, and the classic response next to it
 // (same reads, numbers kept, additive `unresolved` markers). Committed catalog data and synthetic bodies only.
+import { readFileSync } from 'node:fs';
 import { PROFILES, SLUG_FAMILY, runtimeProfileFrom, type DeviceLayout, type DeviceLayoutControl, type DeviceProfile, type ParamDef, type RangeDef, type SelectorValues } from '../../src/devices.js';
 import { buildParamIndex } from '../../src/drivers/paramIndex.js';
 import { createGen3Driver, parseForcedGeneric } from '../../src/drivers/gen3.js';
@@ -15,7 +16,7 @@ import { catalogBuilt, mockGen3Device } from '../helpers/catalogProfile.js';
 import { mockBlockDevice, eidOfSlug, compactHex, enc14, sysex } from '../helpers/blockRead.js';
 import { VirtualClock, FakeLink, QueueTransport, track } from '../helpers/virtualLink.js';
 
-export const BLOCK_PARAMS_V2_CASE_COUNT = 25;
+export const BLOCK_PARAMS_V2_CASE_COUNT = 27;
 
 const FM3 = PROFILES[0x11]!;
 const FM9 = PROFILES[0x12]!;
@@ -366,8 +367,15 @@ export async function runBlockParamsV2Tests(): Promise<void> {
     }
     const classic = await classicOf(FM3, CAB, { [CAB]: { values: body(cabStride), channel: 0 } });
     const classicButtons = (classic.layout?.pages ?? []).flatMap((pg) => pg.rows.flatMap((row) => row.controls)).filter((c) => c.paramName?.includes('_BTN_'));
-    assert(classicButtons.every((b) => b.boundParamId === undefined), 'the classic layout is unchanged');
-    console.log('  drivers/block-params-v2: layout buttons carry boundParamId (generic response only)');
+    // F-16: the classic route binds too (it is the route Axis reads). A mute button binds its param; the
+    // solo / name / picker buttons have no catalog target and stay unbound, exactly as on the generic route.
+    assert(classicButtons.some((b) => b.boundParamId !== undefined), 'premise: the classic cab layout has bound buttons');
+    for (const b of classicButtons) {
+      const m = /MUTE(\d)/.exec(b.paramName ?? '');
+      assertEqual(b.boundParamId, m ? muteOf(Number(m[1])) : undefined, `${b.paramName}: the classic layout binds it the same way`);
+      if (m) assert(b.paramId !== muteOf(Number(m[1])), 'the control keeps its own pseudo id');
+    }
+    console.log('  drivers/block-params-v2: layout buttons carry boundParamId on both routes (the classic one too)');
   }
 
   // ---- 14. a lost status reply is asked for once more before the channel counts as unknown -----------
@@ -588,7 +596,7 @@ export async function runBlockParamsV2Tests(): Promise<void> {
         ctl('DELAY_TIME', 3, { crossBlock: { effect: 'ID_DELAY1', family: 'DELAY', paramName: 'DELAY_TIME', paramId: 3 } }),
         ctl('ROTARY_C', 3, { crossBlock: { effect: 'ID_ROTARY2', family: 'ROTARY', paramName: 'ROTARY_C', paramId: 3 } }),
         ctl(null, null, { widget: 'spacer', rawWidget: 'spacer' }),
-      ] }] }],
+      ] }], pageControls: [ctl('ROTARY_BTN_MUTE1', 0xff06, { widget: 'button', rawWidget: 'button' })] }],
     };
     const editorJson = JSON.stringify(editor);
     const seen: Array<{ variant: number | undefined; mode: number | undefined }> = [];
@@ -627,20 +635,23 @@ export async function runBlockParamsV2Tests(): Promise<void> {
       'moved names are followed (movedFrom), dropped and lost names unbound (not a display-only meter), the button bound, another family untouched, a reference to this family followed');
     assert(controls[1] === editor.pages[0]!.rows[0]!.controls[1], 'an untouched control is served as it is');
     assertEqual(JSON.stringify(editor), editorJson, 'the editor layout itself is not modified');
+    // F-16a: a PAGE-level pseudo-button binds too (mapLayoutControls covers pageControls, not only rows)
+    assertEqual(v2.layout!.pages[0]!.pageControls![0]!.boundParamId, 0, 'a page-level button binds the param it presses');
     // the variant and the page selectors are read where the names sit now: MODE's value is the one at pid 5
     const modeEntry = v2.enums.find((e) => e.id === 5)!;
     assertEqual(`${modeEntry.name}/${modeEntry.value}`, 'MODE/2', 'premise: the selector is served at 5 with value 2');
     assertEqual(JSON.stringify(seen.at(-1)), JSON.stringify({ variant: 2, mode: 2 }), 'the layout variant and selector values come from pid 5');
 
-    // the classic response serves the editor layout exactly as it is
+    // F-16: the classic response runs the same binding step, so it serves the same controls as the generic one.
+    // The editor layout object itself is still untouched (asserted above: `JSON.stringify(editor) === editorJson`).
     const classic = await dev.driver.blockParams(ROT);
-    assertEqual(JSON.stringify(classic.layout), editorJson, 'the classic layout is unchanged');
+    assertEqual(JSON.stringify(classic.layout), JSON.stringify(v2.layout), 'the classic layout carries the same binding as the generic one');
     // without a profile nothing moved: only the button is bound
     const plain = await mockGen3Device(S, [ROT]).driver.blockParams(ROT, { generic: true });
     const plainControls = plain.layout!.pages[0]!.rows[0]!.controls;
     assertEqual(plainControls.filter((c) => c.movedFrom !== undefined || c.unbound).length, 0, 'catalog only: no control moved or unbound');
     assertEqual(plainControls[0]!.boundParamId, 0, 'catalog only: the button is bound');
-    console.log('  drivers/block-params-v2: generic layout follows moved names (movedFrom), unbinds dropped / lost names; buttons, other families and the classic layout unchanged');
+    console.log('  drivers/block-params-v2: generic layout follows moved names (movedFrom), unbinds dropped / lost names; buttons and other families bound on both routes');
   }
 
   // ---- 23. a byte-exact Axe-Fx III profile: the gain-reduction meters stay bound --------------------------------
@@ -735,5 +746,83 @@ export async function runBlockParamsV2Tests(): Promise<void> {
     const order = link.sent.map((s) => (compactHex(s.bytes) === statusHex ? 'status' : s.bytes[5] === 0x01 ? 'write' : 'other')).join(',');
     assertEqual(order, 'status,write,status', 'the queue serialises status, write, status');
     console.log('  drivers/block-params-v2: over the serialised queue a status read after an awaited write asks again (never a reply from before the write)');
+  }
+
+  // ---- 26. F-16a golden: exactly the new keys on the classic route (button, same-block ref, layout meter) ------
+  // The classic response is the route Axis reads. For one block per new key: the exact binding keys in document
+  // order, and — with those keys stripped — the profile's own layout byte for byte (so nothing else changed).
+  {
+    const all = (l: DeviceLayout | undefined) => (l?.pages ?? []).flatMap((pg) => [...(pg.pageControls ?? []), ...pg.rows.flatMap((r) => r.controls)]);
+    const keyOf = (c: DeviceLayoutControl) =>
+      `${c.paramName}${c.boundParamId !== undefined ? `=>${c.boundParamId}` : ''}${typeof c.crossBlock?.effectId === 'number' ? `@${c.crossBlock.effect}=${c.crossBlock.effectId}` : ''}`;
+    const keysOf = (l: DeviceLayout | undefined) => all(l).filter((c) => c.boundParamId !== undefined || typeof c.crossBlock?.effectId === 'number').map(keyOf).join(' ');
+    /** The layout without the two keys the binding step adds (the F-16a invariant: nothing else moved). */
+    const strip = (c: DeviceLayoutControl): DeviceLayoutControl => {
+      const out = { ...c };
+      delete out.boundParamId;
+      if (out.crossBlock && 'effectId' in out.crossBlock) {
+        const { effectId: _effectId, ...crossBlock } = out.crossBlock;
+        out.crossBlock = crossBlock;
+      }
+      return out;
+    };
+    // `variantSelector` is served, not part of the profile's own layout: strip it with the binding keys.
+    const unbound = (l: DeviceLayout): string => JSON.stringify({
+      ...l,
+      variantSelector: undefined,
+      pages: l.pages.map((pg) => ({ ...pg, rows: pg.rows.map((r) => ({ ...r, controls: r.controls.map(strip) })), ...(pg.pageControls ? { pageControls: pg.pageControls.map(strip) } : {}) }))
+    });
+
+    // (a) the cab's M ×2 buttons (two Align pages) — and its layout meter (F-18)
+    const cab = await classicOf(FM3, CAB, { [CAB]: { values: body(strideOf(FM3, 'CABINET')), channel: 0 } });
+    assertEqual(keysOf(cab.layout), 'CABINET_BTN_MUTE1=>24 CABINET_BTN_MUTE2=>25 CABINET_BTN_MUTE1=>24 CABINET_BTN_MUTE2=>25', 'the cab classic layout binds exactly its 2 M buttons per Align page');
+    assertEqual(cab.named.filter((n) => n.admitted === 'meter').map((n) => `${n.id}:${n.name}`).join(','), '61:VU', 'the cab VU meter is served with its CATALOG label (not the symbol)');
+    // M4a step 5: the Zoom pair (same cabAlign key, different visibleIf) survives on BOTH routes
+    const cabGeneric = await v2Of(FM3, CAB, { [CAB]: { values: body(strideOf(FM3, 'CABINET')), channel: 0 } });
+    for (const [route, r] of [['classic', cab], ['generic', cabGeneric]] as const) {
+      const slots = (r.layout?.pages ?? []).flatMap((pg) => [...(pg.pageControls ?? []), ...pg.rows.flatMap((row) => row.controls)]).filter((c) => c.graphKey === 'cabAlign');
+      const states = new Set(slots.map((c) => JSON.stringify(c.visibleIf ?? null)));
+      assertEqual(states.size, 2, `${route}: the cab serves both zoom states`);
+      assertEqual(slots.length, states.size, `${route}: one cabAlign slot per zoom state`);
+      assert(slots.every((c) => c.size != null), `${route}: a zoom graph carries its widget size`);
+    }
+
+    // (b) the Output block's Leveling Panel: same-block instance refs (ID_OUTPUT1 → eid 42) — the F-16 case that
+    //     flips from gap to tile
+    const leveling = FM3.layoutFor('OUTPUT', 1)!;
+    const withLeveling: DeviceProfile = {
+      ...FM3,
+      layoutFor: (fam, typeValue, selectors, firmware) => (fam === 'OUTPUT' ? leveling : FM3.layoutFor(fam, typeValue, selectors, firmware))
+    };
+    const OUTPUT = eidOfSlug('output');
+    const out = await classicOf(withLeveling, OUTPUT, { [OUTPUT]: { values: body(strideOf(FM3, 'OUTPUT')), channel: 0 } });
+    assertEqual(keysOf(out.layout), 'DISTORT_LEVEL@ID_DISTORT1=58 OUTPUT_VUL@ID_OUTPUT1=42 OUTPUT_VUR@ID_OUTPUT1=42 OUTPUT_LEVEL@ID_OUTPUT1=42 OUTPUT_VUL@ID_OUTPUT2=43 OUTPUT_VUR@ID_OUTPUT2=43 OUTPUT_LEVEL@ID_OUTPUT2=43', 'the Output classic layout carries an effectId on every reference (the same-block ones address the open block)');
+    assertEqual(unbound(out.layout!), unbound(leveling), 'stripping the new keys gives back the profile\'s own Output layout');
+
+    // (c) a meter-only block (Comp): the layout is untouched, and the meter is named from the catalog
+    const comp = await classicOf(FM3, eidOfSlug('comp'), { [eidOfSlug('comp')]: { values: body(strideOf(FM3, 'COMP')), channel: 0 } });
+    assertEqual(keysOf(comp.layout), '', 'the Comp layout gains no binding key (a meter is not a control)');
+    assertEqual(unbound(comp.layout!), unbound(FM3.layoutFor('COMP', comp.type?.value ?? undefined)!), 'the Comp classic layout is the profile\'s own, byte for byte');
+    assertEqual(comp.named.filter((n) => n.admitted === 'meter').map((n) => `${n.id}:${n.name}`).join(','), '25:Gain 2', 'the gain-reduction meter is served with its catalog label');
+
+    // (d) a block with neither: nothing at all
+    const delay = await classicOf(FM3, DELAY, { [DELAY]: { values: body(stride), channel: 0 } });
+    assertEqual(keysOf(delay.layout), '', 'the Delay layout gains nothing');
+    assert(delay.named.every((n) => n.admitted === undefined), 'and no admitted entry');
+    console.log('  drivers/block-params-v2: classic F-16a golden — cab M1/M2 + VU meter, Output same-block refs with effectId, Comp meter label, Delay untouched');
+  }
+
+  // ---- 27. F-16/F-17/F-18 are gen-3 only: the other drivers never reach the binding step ------------------------
+  // The gen-2, AM4 and VP4 drivers build their own block-params shapes; none of M3's keys may appear in them.
+  // (A source-level pin: driving each of those mocked descriptor readers would prove the same thing far more
+  // expensively, and their own suites already pin their response shapes.)
+  {
+    for (const driver of ['gen2', 'am4', 'vp4']) {
+      const src = readFileSync(new URL(`../../src/drivers/${driver}.ts`, import.meta.url), 'utf8');
+      for (const key of ['servedLayout', 'boundParamId', 'movedFrom', 'unbound', 'admitted']) {
+        assertEqual(src.includes(key), false, `${driver}.ts does not use ${key} (the binding step is gen-3 only)`);
+      }
+    }
+    console.log('  drivers/block-params-v2: gen-2 / AM4 / VP4 never use the gen-3 binding keys');
   }
 }

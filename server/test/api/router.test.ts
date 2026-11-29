@@ -129,6 +129,9 @@ const ROWS: Row[] = [
   // a repeated key: the FIRST value decides on both surfaces (Fastify parses it to an array, the router reads URLSearchParams)
   { name: 'block params generic=1&generic=0 (first value: generic)', method: 'GET', url: '/preset/blocks/58/params?generic=1&generic=0', generic: true },
   { name: 'block params generic=0&generic=1 (first value: classic)', method: 'GET', url: '/preset/blocks/58/params?generic=0&generic=1', generic: false },
+  // WP10: `?geometry=1` is passed through on both surfaces (the fake ignores it, so parity holds)
+  { name: 'block params geometry', method: 'GET', url: '/preset/blocks/58/params?geometry=1' },
+  { name: 'block params geometry generic', method: 'GET', url: '/preset/blocks/58/params?geometry=1&generic=1', generic: true },
   { name: 'set param', method: 'PUT', url: '/preset/blocks/58/params/7', body: { value: 0.42, continuous: true } },
   { name: 'bypass', method: 'POST', url: '/preset/blocks/58/bypass', body: { bypassed: true } },
   { name: 'channel', method: 'POST', url: '/preset/blocks/58/channel', body: { channel: 'B' } },
@@ -138,6 +141,8 @@ const ROWS: Row[] = [
   { name: 'tempo get', method: 'GET', url: '/tempo' },
   { name: 'tempo set', method: 'POST', url: '/tempo', body: { bpm: 121 } },
   { name: 'tempo tap', method: 'POST', url: '/tempo/tap' },
+  { name: 'metronome get', method: 'GET', url: '/metronome' },
+  { name: 'metronome put', method: 'PUT', url: '/metronome', body: { enabled: true } },
   { name: 'tuner (caps off)', method: 'POST', url: '/tuner', body: { on: true } },
   // telemetry cadence-mode control (registry-level; identical on both surfaces). GET before PUT so the
   // GET row observes the default; PUT switches the shared registry, invalid PUT 400s.
@@ -209,8 +214,9 @@ const ROWS: Row[] = [
 
 // A capture on a self-describe unit through both surfaces (see diagnosticCaptureRunParity).
 const DIAGNOSTICS_RUN_CASES = 10;
-// A driver without the generic response (AM4) asked for it on both surfaces (see classicDriverGenericParity).
-const CLASSIC_DRIVER_CASES = 2;
+// A driver without the generic response (AM4) asked for it on both surfaces, plus an app-level `?geometry=1`
+// request that must stay the classic body (no geometry, no `source`).
+const CLASSIC_DRIVER_CASES = 3;
 // dynamic follow-ups (need the version id from the backup row) + local rows + subscribe + the two
 // firmware-gate twins (full capture on fw 14.0 / unknown firmware) + the running-capture twins = extra cases
 export const ROUTER_PARITY_CASE_COUNT = ROWS.length + 10 + DIAGNOSTICS_RUN_CASES + CLASSIC_DRIVER_CASES;
@@ -287,8 +293,22 @@ async function classicDriverGenericParity(): Promise<void> {
     }
     assert(deepEq(bodies['/preset/blocks/58/params'], bodies['/preset/blocks/58/params?generic=1']), 'AM4: ?generic=1 answers the same body as the classic request');
     assert(deepEq(bodies['/preset/blocks/58/params'], classic), 'AM4: the body is the driver\'s, untouched');
-    // the flag still reached the driver on both surfaces; the driver simply has no use for it
-    assertEqual(JSON.stringify(calls), JSON.stringify([[58, { observe: true, generic: false }], [58, { observe: true, generic: false }], [58, { observe: true, generic: true }], [58, { observe: true, generic: true }]]), 'AM4: the flags are handed to the driver on both surfaces');
+    // app-level `?geometry=1`: the flag reaches the driver, but the classic AM4 body carries neither geometry
+    // nor `source` (AM4 ships no editor geometry)
+    const geoRes = await app.inject({ method: 'GET', url: '/preset/blocks/58/params?geometry=1' });
+    assertEqual(geoRes.statusCode, 200, 'AM4 ?geometry=1: app 200');
+    const geoJson = JSON.parse(geoRes.payload) as Record<string, unknown>;
+    assertEqual('geometry' in geoJson, false, 'AM4 ?geometry=1: no geometry');
+    assertEqual('source' in geoJson, false, 'AM4 ?geometry=1: no source');
+    assert(deepEq(geoJson, classic), 'AM4 ?geometry=1: the classic body is served untouched');
+    // the flags reach the driver on both surfaces; the driver simply has no use for them
+    assertEqual(JSON.stringify(calls), JSON.stringify([
+      [58, { observe: true, generic: false }],
+      [58, { observe: true, generic: false }],
+      [58, { observe: true, generic: true }],
+      [58, { observe: true, generic: true }],
+      [58, { observe: true, generic: false, geometry: true }]
+    ]), 'AM4: the flags are handed to the driver on both surfaces');
   } finally {
     await app.close();
   }
