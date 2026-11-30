@@ -2,7 +2,8 @@
 // responses WITH source geometry (`?geometry=1`) that Axis renders from. Every case is re-dumped in memory
 // on a mocked unit (status 0x13 + bulk 0x1F, NO hardware) and compared byte-for-byte, so a codec/catalog
 // change that alters the served geometry fails here instead of silently reaching Axis. Codec/catalog changes
-// require `npm run fixtures:layouts`.
+// require `npm run fixtures:layouts`. The `codecVersion` stamps are masked in the comparison: a tag build
+// stamps the pinned codec with its release version, so the stamp is build metadata, not geometry.
 //
 // Also pins what the fixtures must look like: `_meta` stamped (no paths, no timestamps), the gen-3 cases
 // carry page ids / ord / geo / oid / source / selection / revision, the AM4 case carries none of them, and
@@ -12,7 +13,7 @@
 import '../helpers/env.js'; // MUST stay first — isolates the connection override / data dir
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { FIXTURE_CASES, FIXTURE_ROOT, dumpCase, fixtureText, type LayoutFixtureMeta } from '../../scripts/dump-layout-fixtures.js';
+import { FIXTURE_CASES, FIXTURE_ROOT, dumpCase, fixtureText, maskCodecVersion, type LayoutFixtureMeta } from '../../scripts/dump-layout-fixtures.js';
 import { profileForModel, SLUG_FAMILY } from '../../src/devices.js';
 import type { BlockParamsDTO } from '../../src/drivers/types.js';
 import { assert, assertEqual } from '../helpers/mock.js';
@@ -47,9 +48,9 @@ export async function runSourceLayoutFixturesTests(): Promise<void> {
       const path = join(FIXTURE_ROOT, `${c.case}.json`);
       const rel = relative(FIXTURE_ROOT, path).replace(/\\/g, '/');
       assert(existsSync(path), `${rel}: fixture missing (run npm run fixtures:layouts)`);
-      const committed = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
+      const committed = maskCodecVersion(readFileSync(path, 'utf8').replace(/\r\n/g, '\n'));
       const { meta, response } = await dumpCase(c);
-      const text = fixtureText(meta, response);
+      const text = maskCodecVersion(fixtureText(meta, response));
       if (committed !== text) throw new Error(`${rel}: the fixture differs from the in-memory dump (codec/catalog changes require \`npm run fixtures:layouts\`) at ${firstDifference(text, committed)}`);
       console.log(`  drivers/source-layout-fixtures: ${rel} — ${Math.round(Buffer.byteLength(committed) / 1024)} KiB`);
     }
@@ -57,6 +58,12 @@ export async function runSourceLayoutFixturesTests(): Promise<void> {
 
   // ---- the stamp, determinism and the geometry/lack of geometry the files promise -------------------
   {
+    // The mask hides only the codec's own version stamp (the device editor's version is a served fact).
+    assertEqual(
+      maskCodecVersion('"codecVersion": "0.8.0",\n"editorVersion": "1.07.15"'),
+      '"codecVersion": "<codec>",\n"editorVersion": "1.07.15"',
+      'the drift mask covers the codec version stamp only'
+    );
     const seen = new Set<string>();
     for (const c of FIXTURE_CASES) {
       const path = join(FIXTURE_ROOT, `${c.case}.json`);
@@ -71,9 +78,9 @@ export async function runSourceLayoutFixturesTests(): Promise<void> {
       assertEqual(meta.resolver, 1, `${c.case}: _meta.resolver`);
       assert(!seen.has(c.case), `${c.case}: unique case name`);
       seen.add(c.case);
-      // deterministic: a second dump is byte-identical
+      // deterministic: a second dump is byte-identical (up to the codec version stamp)
       const again = await dumpCase(c);
-      assertEqual(fixtureText(again.meta, again.response), text, `${c.case}: the dump is deterministic`);
+      assertEqual(maskCodecVersion(fixtureText(again.meta, again.response)), maskCodecVersion(text), `${c.case}: the dump is deterministic`);
       // no private paths, no clock
       assert(!/[A-Za-z]:[\\/]|\/Users\/|\/home\/|AppData|repositorys/i.test(text), `${c.case}: no filesystem path in the fixture`);
       assert(!/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text), `${c.case}: no timestamp in the fixture`);
