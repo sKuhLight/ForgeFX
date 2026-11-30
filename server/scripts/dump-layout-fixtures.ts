@@ -87,6 +87,11 @@ export function fixtureText(meta: LayoutFixtureMeta, response: BlockParamsDTO): 
   return `${JSON.stringify(doc, null, 2)}\n`;
 }
 
+/** The fixture text with every `codecVersion` stamp masked, for the drift checks. The stamp is build metadata,
+ *  not served geometry: a tag build stamps the pinned codec with its release version, while a committed fixture
+ *  carries whatever version the dumping checkout had. The written fixtures keep the real stamp. */
+export const maskCodecVersion = (text: string): string => text.replace(/("codecVersion": )"[^"]*"/g, '$1"<codec>"');
+
 const paramId = (profile: DeviceProfile, family: string, name: string): number => {
   const p = profile.params[family]?.find((x) => x.name === name);
   if (!p) throw new Error(`${profile.model.toString(16)}: no ${family}.${name}`);
@@ -183,7 +188,7 @@ async function main(): Promise<void> {
         continue;
       }
       const committed = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
-      if (committed !== text) {
+      if (maskCodecVersion(committed) !== maskCodecVersion(text)) {
         console.error(`drift    ${rel}`);
         drift += 1;
       }
