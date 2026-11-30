@@ -57,14 +57,23 @@ import {
 } from 'forgefx-midi/gen3/axe-fx-iii';
 import type {
   DeviceEditorLayouts, EditorBlockLayout, EditorLayoutVariant, EditorLayoutPage,
-  EditorLayoutRow, EditorLayoutControl, EditorFwRange, EditorWidgetKind,
+  EditorLayoutRow, EditorLayoutControl, EditorFwRange, EditorWidgetKind, EditorDeviceGeometry,
 } from 'forgefx-midi/gen3/fm3';
-import { stampGraphKeys } from 'forgefx-midi/gen3/fm3'; // pure, device-agnostic (visuals.ts re-export)
+import {
+  stampGraphKeys, // pure, device-agnostic (visuals.ts re-export)
+  FM3_EDITOR_GEOMETRY,
+  EDITOR_GEOMETRY_SCHEMA,
+  EDITOR_GEOMETRY_RESOLVER,
+  layoutDigest,
+  resolvePageGeometry,
+} from 'forgefx-midi/gen3/fm3';
+import { FM9_EDITOR_GEOMETRY } from 'forgefx-midi/gen3/fm9';
+import { AXE3_EDITOR_GEOMETRY } from 'forgefx-midi/gen3/axe-fx-iii';
+import { VERSION as CODEC_VERSION } from 'forgefx-midi';
 import { AM4_LAYOUTS } from 'forgefx-midi/am4';
 import { devHookValue, processEnv } from './devHooks.js';
 
-/** One served layout control: the codec's control, plus what the generic response adds (the classic response
- *  serves the editor's controls as they are):
+/** One served layout control: the codec's control, plus the binding step BOTH routes apply (F-16):
  *  - `boundParamId`: the served param a button control presses (`CABINET_BTN_MUTE1` → `CABINET_MUTE1`); the
  *    button's own `paramId` stays the editor's pseudo id.
  *  - `movedFrom`: the control's catalog name sits at another pid on the connected device (it followed its row);
@@ -99,6 +108,37 @@ export type DeviceLayout = {
   pinned?: boolean;
   /** All pages of the chosen variant ONLY (editor display order); rows → controls verbatim from the codec. */
   pages: DeviceLayoutPage[];
+  /** The param that picks the layout variant when a family has more than one keyed variant (e.g. DELAY_TYPE,
+   *  MULTITAP_BASETYPE): a client re-fetches the block params when its value changes. Absent when the family has
+   *  a single variant or only unconditional (value-less) ones. */
+  variantSelector?: { paramName: string; paramId: number };
+  /** WP10 provenance of the resolved source geometry. Served only when the request asks for geometry
+   *  (`?geometry=1`) AND the device has editor geometry (capability `layoutGeometry`). */
+  source?: DeviceLayoutSource;
+  /** WP10 content-derived identity of the served selection (family + variant + the served page ids), plus the
+   *  firmware the layout was resolved on and the selector ordinals that picked it. Geometry requests only. */
+  selection?: {
+    id: string;
+    firmware: { major: number; minor: number } | null;
+    firmwareSource: 'running' | 'last-known' | 'newest';
+    variantName: string;
+    variantValue: string | null;
+    selectors: Record<string, number | null>;
+  };
+  /** WP10 compile-relevant served revision (T7): a digest of the family revision, the geometry schema + resolver
+   *  versions, `selection.id`, the firmware level and the binding signature. Geometry requests only. */
+  revision?: string;
+};
+
+/** Where a served layout's source geometry came from (see `DeviceLayout.source`). */
+export type DeviceLayoutSource = {
+  device: 'fm3' | 'fm9' | 'axe-fx-iii' | 'am4';
+  editor: string;
+  editorVersion: string | null;
+  schema: number;
+  /** The codec's per-family layout digest. */
+  revision: string;
+  codecVersion: string;
 };
 // ── development hook: hide one catalog family ─────────────────────────────────────────────────────────────────────
 /** Name of the leave-one-out development hook's environment variable. */
@@ -357,14 +397,71 @@ const resolvePagesAt = (pages: EditorLayoutPage[], typeValue: number | undefined
   return out;
 };
 
+// WP10 (T8): the codec now ships source-geometry fields on every page/row/control (stable page ids, row indexes,
+// control ordinals and spans, and the resolver's/synthetic slots' ids). They are served only when the request asks
+// for geometry (`?geometry=1`); without it the layout keeps the pre-WP10 shape, so the classic response and the
+// goldens are unchanged by them. Returns the same objects when there is nothing to strip.
+const stripControlGeometry = (c: EditorLayoutControl): EditorLayoutControl => {
+  if (c.ord === undefined && c.span === undefined && c.oid === undefined && c.geo === undefined && c.synthetic === undefined) return c;
+  const out = { ...c };
+  delete out.ord;
+  delete out.span;
+  delete out.oid;
+  delete out.geo;
+  delete out.synthetic;
+  return out;
+};
+
+const stripGeometry = (pages: EditorLayoutPage[]): EditorLayoutPage[] =>
+  pages.map((page) => {
+    const rows = page.rows.map((row) => {
+      const controls = row.controls.map(stripControlGeometry);
+      const touched = controls.some((c, i) => c !== row.controls[i]);
+      if (row.index === undefined && !touched) return row;
+      const out = { ...row, ...(touched ? { controls } : {}) };
+      delete out.index;
+      return out;
+    });
+    const pageControls = page.pageControls?.map(stripControlGeometry);
+    const pageTouched = pageControls?.some((c, i) => c !== page.pageControls![i]) ?? false;
+    const rowsTouched = rows.some((r, i) => r !== page.rows[i]);
+    if (page.id === undefined && page.layoutName === undefined && page.geometry === undefined && !rowsTouched && !pageTouched) return page;
+    const out = { ...page, ...(rowsTouched ? { rows } : {}), ...(pageControls ? { pageControls } : {}) };
+    delete out.id;
+    delete out.layoutName;
+    delete out.geometry;
+    return out;
+  });
+
+/** The firmware level a `layoutFrom`-resolved layout was ACTUALLY resolved at (the connected firmware, or the
+ *  newest level when the connected firmware has no variant and the resolver fell back). Non-enumerable: it is
+ *  serve-time context for the selection/revision stamping, never part of the wire layout. */
+const LAYOUT_RESOLVED_FW: unique symbol = Symbol('forgefx.layoutResolvedFirmware');
+
+/** The level `layout` was resolved at, on the `layoutFirmwareLevel` scale (see `layoutFrom`). `undefined` for a
+ *  layout built by something that is not `layoutFrom` (a synthetic/test resolver), which reports the caller's
+ *  firmware context unchanged. */
+export const layoutResolvedFirmwareLevel = (layout: DeviceLayout): number | undefined =>
+  (layout as unknown as { [LAYOUT_RESOLVED_FW]?: number })[LAYOUT_RESOLVED_FW];
+
 // Resolve a family's editor layout to the wire DeviceLayout for the block's CURRENT state on the connected firmware
 // (`firmware`, the newest when not known): the variant per selectVariant, its pages filtered to the current
 // selector/firmware state (see resolveLayoutPages). A known firmware no variant exists on resolves as the newest.
 // `graphKeys` (gen-3 grid units): stamp every graph slot with its normalised visual key (forgefx-midi
 // stampGraphKeys → `graphKey` on the control), so a client can anchor the served `visuals` at the slot
 // without knowing the raw widget tokens. Additive; slots without a visual stay unstamped.
-const layoutFrom = (layouts: DeviceEditorLayouts, preferredVariant: Record<string, string> = {}, opts: { graphKeys?: boolean } = {}) =>
-  (family: string, typeValue?: number, selectors?: SelectorValues, firmware?: LayoutFirmware): DeviceLayout | undefined => {
+// `geometry` (per call, the `?geometry=1` opt-in): resolve every page's source geometry from the profile's
+// device geometry (T4) and stamp the layout's `source`; the same fields are stripped again otherwise (T8).
+// The returned layout also carries the level it REALLY resolved at (non-enumerable; see
+// `layoutResolvedFirmwareLevel`), so the serve-time stamping can report a fallback to the newest firmware.
+export const layoutFrom = (
+  layouts: DeviceEditorLayouts,
+  preferredVariant: Record<string, string>,
+  opts: { graphKeys?: boolean; device: DeviceLayoutSource['device']; editorGeometry?: EditorDeviceGeometry | null }
+) =>
+  (
+    family: string, typeValue?: number, selectors?: SelectorValues, firmware?: LayoutFirmware, served?: { geometry?: boolean },
+  ): DeviceLayout | undefined => {
     const block = layouts[family];
     if (!block) return undefined;
     let fw = layoutFirmwareLevel(firmware);
@@ -373,16 +470,35 @@ const layoutFrom = (layouts: DeviceEditorLayouts, preferredVariant: Record<strin
     // the variant was picked on the newest firmware when none exists on the connected one: its pages are resolved
     // on that level too, so the block is never served a variant without pages
     if (fw !== NEWEST_FW && !(fwGateHolds(variant.fw, fw) && variant.pages.some((p) => fwGateHolds(p.fw, fw)))) fw = NEWEST_FW;
-    const pages = resolvePagesAt(variant.pages, typeValue, selectors, fw);
-    return {
+    const resolved = resolvePagesAt(variant.pages, typeValue, selectors, fw);
+    const geo = served?.geometry === true ? opts.editorGeometry ?? null : null;
+    // order: pages → (geometry) resolved occurrence rects → visual graph keys → (no geometry) strip
+    const shaped = geo ? resolved.map((page) => resolvePageGeometry(page, geo)) : resolved;
+    const stamped = opts.graphKeys ? stampGraphKeys(block.family, shaped) : shaped;
+    const pages = geo ? stamped : stripGeometry(stamped);
+    const layout: DeviceLayout = {
       editorName: block.editorName,
       family: block.family,
       variantName: variant.name,
       variantValue: variant.value,
       ...(variant.fw ? { fw: variant.fw } : {}),
       ...(variant.pinned ? { pinned: true } : {}),
-      pages: opts.graphKeys ? stampGraphKeys(block.family, pages) : pages,
+      pages,
+      ...(geo
+        ? {
+            source: {
+              device: opts.device,
+              editor: geo.editor,
+              editorVersion: geo.editorVersion,
+              schema: EDITOR_GEOMETRY_SCHEMA,
+              revision: block.revision ?? layoutDigest(block),
+              codecVersion: CODEC_VERSION,
+            },
+          }
+        : {}),
     };
+    Object.defineProperty(layout, LAYOUT_RESOLVED_FW, { value: fw, enumerable: false });
+    return layout;
   };
 
 // AM4 block-name → catalog family symbol (the AM4_LAYOUTS key). Most AM4 blocks match SLUG_FAMILY, but
@@ -399,7 +515,7 @@ const AM4_FAMILY_BY_BLOCK: Record<string, string> = {
 // under their own GLOBAL family (editorName 'Amp' on DISTORT); the hint stays so a regenerated layout that mixes
 // them again still serves the amp editor on the amp block.
 const AM4_PREFERRED_VARIANT: Record<string, string> = { DISTORT: 'Amp' };
-const am4LayoutOf = layoutFrom(AM4_LAYOUTS, AM4_PREFERRED_VARIANT);
+const am4LayoutOf = layoutFrom(AM4_LAYOUTS, AM4_PREFERRED_VARIANT, { device: 'am4' });
 /** Editor-authentic layout for an AM4 block (by its lowercase block name, e.g. 'amp'/'drive'), for the
  *  block's current type value (and firmware, when known: see LayoutFirmware). Controls join to the AM4 catalog by
  *  cacheId in the codec; unresolved paramIds ride through as null (display-only). Undefined for a block with no AM4
@@ -631,10 +747,14 @@ export interface DeviceProfile {
    *  (`selectors`); the variant's pages are further filtered to the block's current selector state via `selectors`
    *  and everything to the connected firmware (`firmware`; the newest firmware when it is not known), see
    *  selectVariant / resolveLayoutPages. Undefined if none. */
-  layoutFor(family: string, typeValue?: number, selectors?: SelectorValues, firmware?: LayoutFirmware): DeviceLayout | undefined;
+  layoutFor(family: string, typeValue?: number, selectors?: SelectorValues, firmware?: LayoutFirmware, served?: { geometry?: boolean }): DeviceLayout | undefined;
   /** The raw editor layouts `layoutFor` resolves from (family → block → variants → pages → rows → controls).
    *  Kept so `layoutWidgetIndex` can read which widget the editor draws for a parameter id. */
   editorLayouts?: DeviceEditorLayouts;
+  /** The device's editor metric tables (canvas, widget footprints, page templates), when the model has them
+   *  (`<DEV>_EDITOR_GEOMETRY`; null on the AM4). `layoutFor` resolves page geometry from them on `?geometry=1`,
+   *  and the `layoutGeometry` capability is derived from their presence. */
+  editorGeometry?: EditorDeviceGeometry | null;
   /** Firmware the bundled catalog (ranges, enum labels, strides) was generated from, e.g. '12.0'; null
    *  when that is not settled for the device. A running firmware that equals it needs no profile. */
   catalogFirmware: string | null;
@@ -782,8 +902,9 @@ export const PROFILES: Record<number, DeviceProfile> = {
     // the III effect-id table (FORGEFX-45): every family's first effect id, the six `roster` ids served read-only
     familyForEffectId: eidFamily(AXE3_FAMILY_BY_EFFECT_ID as Record<number, string>),
     blockMapFor: axe3RosterEntry,
-    layoutFor: layoutFrom(AXE3_LAYOUTS as unknown as DeviceEditorLayouts, {}, { graphKeys: true }),
+    layoutFor: layoutFrom(AXE3_LAYOUTS as unknown as DeviceEditorLayouts, {}, { graphKeys: true, device: 'axe-fx-iii', editorGeometry: AXE3_EDITOR_GEOMETRY }),
     editorLayouts: AXE3_LAYOUTS as unknown as DeviceEditorLayouts,
+    editorGeometry: AXE3_EDITOR_GEOMETRY,
     catalogFirmware: AXE3_CATALOG_BASELINE.firmware,
     fcModel: AXE3_FC_MODEL,
     modModel: AXE3_MOD_MODEL,
@@ -801,8 +922,9 @@ export const PROFILES: Record<number, DeviceProfile> = {
     enumLabelsFor: fm3EnumLabels,
     cabIrs: () => fm3CabIrs, // device-true IR names per bank (fractal-midi FM3_CAB_IRS)
     familyForEffectId: eidFamily(FM3_FAMILY_BY_EFFECT_ID as Record<number, string>),
-    layoutFor: layoutFrom(FM3_LAYOUTS as unknown as DeviceEditorLayouts, {}, { graphKeys: true }),
+    layoutFor: layoutFrom(FM3_LAYOUTS as unknown as DeviceEditorLayouts, {}, { graphKeys: true, device: 'fm3', editorGeometry: FM3_EDITOR_GEOMETRY }),
     editorLayouts: FM3_LAYOUTS as unknown as DeviceEditorLayouts,
+    editorGeometry: FM3_EDITOR_GEOMETRY,
     catalogFirmware: FM3_CATALOG_BASELINE.firmware,
     fcModel: FM3_FC_MODEL,
     modModel: FM3_MOD_MODEL,
@@ -820,8 +942,9 @@ export const PROFILES: Record<number, DeviceProfile> = {
     enumLabelsFor: fm9EnumLabels,
     cabIrs: () => FM9_CAB_IRS as unknown as Record<string, string[]>, // factory banks bundled (FM9-Edit cache 76p0); USER banks read live
     familyForEffectId: eidFamily(FM9_FAMILY_BY_EFFECT_ID as Record<number, string>),
-    layoutFor: layoutFrom(FM9_LAYOUTS as unknown as DeviceEditorLayouts, {}, { graphKeys: true }),
+    layoutFor: layoutFrom(FM9_LAYOUTS as unknown as DeviceEditorLayouts, {}, { graphKeys: true, device: 'fm9', editorGeometry: FM9_EDITOR_GEOMETRY }),
     editorLayouts: FM9_LAYOUTS as unknown as DeviceEditorLayouts,
+    editorGeometry: FM9_EDITOR_GEOMETRY,
     catalogFirmware: FM9_CATALOG_BASELINE.firmware,
     fcModel: FM9_FC_MODEL,
     modModel: FM9_MOD_MODEL,
@@ -1208,4 +1331,47 @@ export function layoutWidgetIndex(p: DeviceProfile, family: string): ReadonlyMap
   let idx = layoutWidgetCache.get(layouts);
   if (!idx) layoutWidgetCache.set(layouts, (idx = buildLayoutWidgetIndex(layouts)));
   return idx.get(family) ?? NO_WIDGETS;
+}
+
+const EMPTY_NAMES: ReadonlySet<string> = new Set();
+const layoutKnownCache = new WeakMap<DeviceEditorLayouts, ReadonlyMap<string, ReadonlySet<string>>>();
+
+/** A layout button symbol `<F>_BTN_<X><n>` and the served param `<F>_<X><n>` it presses (`CABINET_BTN_MUTE1` →
+ *  `CABINET_MUTE1`). The button's own `paramId` is an editor pseudo id and stays as it is. */
+export const BUTTON_SYMBOL = /^([A-Z0-9]+)_BTN_([A-Z]+\d*)$/;
+
+/** The catalog name a layout control names in family `family`: the editor's button symbol
+ *  (`<F>_BTN_<X><n>`) presses its base param (`<F>_<X><n>`); a cross-block reference names a param of its
+ *  referenced family only (null for another family); everything else names its own `paramName`. */
+export function ownLayoutParamName(c: EditorLayoutControl, family: string): string | null {
+  if (c.crossBlock) return c.crossBlock.family === family ? c.crossBlock.paramName : null;
+  const button = BUTTON_SYMBOL.exec(c.paramName ?? '');
+  return button ? `${button[1]}_${button[2]}` : c.paramName;
+}
+
+function buildLayoutKnownParamNames(layouts: DeviceEditorLayouts): ReadonlyMap<string, ReadonlySet<string>> {
+  const byFamily = new Map<string, Set<string>>();
+  for (const block of Object.values(layouts)) {
+    let names = byFamily.get(block.family);
+    if (!names) byFamily.set(block.family, (names = new Set()));
+    const add = (c: EditorLayoutControl) => {
+      const name = ownLayoutParamName(c, block.family);
+      if (name) names!.add(name);
+    };
+    for (const variant of block.variants) for (const page of variant.pages) {
+      for (const row of page.rows) for (const c of row.controls) add(c);
+      for (const c of page.pageControls ?? []) add(c);
+    }
+  }
+  return byFamily;
+}
+
+/** Every param name the family's editor layouts name, over ALL variants (rows and page-level controls), by
+ *  the name each control owns in that family (see ownLayoutParamName). Memoised per layouts object. */
+export function layoutKnownParamNames(p: DeviceProfile, family: string): ReadonlySet<string> {
+  const layouts = p.editorLayouts;
+  if (!layouts) return EMPTY_NAMES;
+  let idx = layoutKnownCache.get(layouts);
+  if (!idx) layoutKnownCache.set(layouts, (idx = buildLayoutKnownParamNames(layouts)));
+  return idx.get(family) ?? EMPTY_NAMES;
 }

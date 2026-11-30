@@ -41,6 +41,7 @@
     "family": "DELAY",
     "pages": [
       {
+        "fixed": {"bypass":"1188,360","killDry":"1020,360","sceneIgnore":"1104,360"},
         "name": "Time/FB",
         "pageControls": [
           {
@@ -50,7 +51,8 @@
             "placement": {"positionExact":"196,281"},
             "rawWidget": "dropdown1Tight",
             "widget": "dropdown"
-          }
+          },
+          {"graphKey":"echo","label":"Echo train","paramId":null,"paramName":null,"rawWidget":"graph_delay","widget":"graph"}
         ],
         "pageNum": 0,
         "rows": [
@@ -99,9 +101,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":127,"x":1014,"y":22},"name":"LAYOUT_MIXER3_XTRA","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","killDry":"1020,360","sceneIgnore":"1104,360"},
         "name": "More",
         "pageNum": 1,
         "rows": [
@@ -145,7 +149,15 @@
           {
             "controls": [
               {"label":"Balance","paramId":2,"paramName":"DELAY_PAN","placement":{"col":0},"rawWidget":"knobCompact","widget":"knob"},
-              {"label":"Spread","paramId":14,"paramName":"DELAY_SPREAD","placement":{"col":1},"rawWidget":"knobCompact","widget":"knob"}
+              {
+                "label": "Spread",
+                "paramId": 14,
+                "paramName": "DELAY_SPREAD",
+                "placement": {"col":1},
+                "rawWidget": "knobCompact",
+                "visibleIf": {"anyValue":[1,2,3,5,6,7],"paramId":7},
+                "widget": "knob"
+              }
             ],
             "section": "mixer"
           },
@@ -161,9 +173,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":127,"x":1014,"y":22},"name":"LAYOUT_MIXER3_XTRA","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","killDry":"1020,360","sceneIgnore":"1104,360"},
         "fw": {"gtet":"8,00"},
         "name": "Modulation",
         "pageControls": [
@@ -236,7 +250,15 @@
           {
             "controls": [
               {"label":"Balance","paramId":2,"paramName":"DELAY_PAN","placement":{"col":0},"rawWidget":"knobCompact","widget":"knob"},
-              {"label":"Spread","paramId":14,"paramName":"DELAY_SPREAD","placement":{"col":1},"rawWidget":"knobCompact","widget":"knob"}
+              {
+                "label": "Spread",
+                "paramId": 14,
+                "paramName": "DELAY_SPREAD",
+                "placement": {"col":1},
+                "rawWidget": "knobCompact",
+                "visibleIf": {"anyValue":[1,2,3,5,6,7],"paramId":7},
+                "widget": "knob"
+              }
             ],
             "section": "mixer"
           },
@@ -252,9 +274,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":127,"x":1014,"y":22},"name":"LAYOUT_MIXER3_XTRA","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","killDry":"1020,360","sceneIgnore":"1104,360"},
         "fw": {"gtet":"4,00"},
         "name": "EQ",
         "pageNum": 3,
@@ -286,7 +310,16 @@
                 "rawWidget": "dropdown1Tight",
                 "widget": "dropdown"
               },
-              {"label":"Graph","paramId":null,"paramName":null,"placement":{"positionExact":"390,190"},"rawWidget":"graph_eq","widget":"graph"},
+              {
+                "graphKey": "delayEq",
+                "label": "Graph",
+                "paramId": null,
+                "paramName": null,
+                "placement": {"positionExact":"390,190"},
+                "rawWidget": "graph_eq",
+                "size": {"h":1,"w":6},
+                "widget": "graph"
+              },
               {
                 "label": "High Cut\nSlope",
                 "paramId": 41,
@@ -317,7 +350,15 @@
           {
             "controls": [
               {"label":"Balance","paramId":2,"paramName":"DELAY_PAN","placement":{"col":0},"rawWidget":"knobCompact","widget":"knob"},
-              {"label":"Spread","paramId":14,"paramName":"DELAY_SPREAD","placement":{"col":1},"rawWidget":"knobCompact","widget":"knob"}
+              {
+                "label": "Spread",
+                "paramId": 14,
+                "paramName": "DELAY_SPREAD",
+                "placement": {"col":1},
+                "rawWidget": "knobCompact",
+                "visibleIf": {"anyValue":[1,2,3,5,6,7],"paramId":7},
+                "widget": "knob"
+              }
             ],
             "section": "mixer"
           },
@@ -333,9 +374,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":127,"x":1014,"y":22},"name":"LAYOUT_MIXER3_XTRA","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","killDry":"1020,360","sceneIgnore":"1104,360"},
         "fw": {"gtet":"8,00"},
         "name": "Stack/Hold",
         "pageNum": 4,
@@ -359,7 +402,15 @@
           {
             "controls": [
               {"label":"Balance","paramId":2,"paramName":"DELAY_PAN","placement":{"col":0},"rawWidget":"knobCompact","widget":"knob"},
-              {"label":"Spread","paramId":14,"paramName":"DELAY_SPREAD","placement":{"col":1},"rawWidget":"knobCompact","widget":"knob"}
+              {
+                "label": "Spread",
+                "paramId": 14,
+                "paramName": "DELAY_SPREAD",
+                "placement": {"col":1},
+                "rawWidget": "knobCompact",
+                "visibleIf": {"anyValue":[1,2,3,5,6,7],"paramId":7},
+                "widget": "knob"
+              }
             ],
             "section": "mixer"
           },
@@ -375,10 +426,12 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":127,"x":1014,"y":22},"name":"LAYOUT_MIXER3_XTRA","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       }
     ],
     "variantName": "7",
+    "variantSelector": {"paramId":7,"paramName":"DELAY_TYPE"},
     "variantValue": "7"
   },
   "named": [

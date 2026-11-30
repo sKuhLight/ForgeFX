@@ -18,6 +18,7 @@
     "family": "FUZZ",
     "pages": [
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "fw": {"gtet":"3,3"},
         "name": "Basic",
         "pageNum": 0,
@@ -47,9 +48,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1014,"y":50},"name":"LAYOUT_MIXER3","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "fw": {"gtet":"5"},
         "name": "Tone",
         "pageNum": 1,
@@ -89,9 +92,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1014,"y":50},"name":"LAYOUT_MIXER3","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Graphic EQ",
         "pageControls": [
           {
@@ -108,16 +113,16 @@
         "rows": [
           {
             "controls": [
-              {"label":"100","paramId":22,"paramName":"FUZZ_EQ1","rawWidget":"slider","widget":"slider"},
-              {"label":"160","paramId":23,"paramName":"FUZZ_EQ2","rawWidget":"slider","widget":"slider"},
-              {"label":"250","paramId":24,"paramName":"FUZZ_EQ3","rawWidget":"slider","widget":"slider"},
-              {"label":"400","paramId":25,"paramName":"FUZZ_EQ4","rawWidget":"slider","widget":"slider"},
-              {"label":"640","paramId":26,"paramName":"FUZZ_EQ5","rawWidget":"slider","widget":"slider"},
-              {"label":"1000","paramId":27,"paramName":"FUZZ_EQ6","rawWidget":"slider","widget":"slider"},
-              {"label":"1600","paramId":28,"paramName":"FUZZ_EQ7","rawWidget":"slider","widget":"slider"},
-              {"label":"2500","paramId":29,"paramName":"FUZZ_EQ8","rawWidget":"slider","widget":"slider"},
-              {"label":"4000","paramId":30,"paramName":"FUZZ_EQ9","rawWidget":"slider","widget":"slider"},
-              {"label":"6400","paramId":31,"paramName":"FUZZ_EQ10","rawWidget":"slider","widget":"slider"}
+              {"label":"100","paramId":22,"paramName":"FUZZ_EQ1","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"},
+              {"label":"160","paramId":23,"paramName":"FUZZ_EQ2","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"},
+              {"label":"250","paramId":24,"paramName":"FUZZ_EQ3","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"},
+              {"label":"400","paramId":25,"paramName":"FUZZ_EQ4","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"},
+              {"label":"640","paramId":26,"paramName":"FUZZ_EQ5","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"},
+              {"label":"1000","paramId":27,"paramName":"FUZZ_EQ6","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"},
+              {"label":"1600","paramId":28,"paramName":"FUZZ_EQ7","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"},
+              {"label":"2500","paramId":29,"paramName":"FUZZ_EQ8","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"},
+              {"label":"4000","paramId":30,"paramName":"FUZZ_EQ9","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"},
+              {"label":"6400","paramId":31,"paramName":"FUZZ_EQ10","rawWidget":"slider","size":{"h":2,"w":1},"widget":"slider"}
             ],
             "section": "parameters"
           },
@@ -137,9 +142,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1094,"y":50},"name":"LAYOUT_GEQ","parameters":{"dx":77,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "fw": {"gtet":"11,01"},
         "name": "Advanced",
         "pageControls": [{"label":"LO FI","paramId":null,"paramName":null,"placement":{"positionExact":"645,209"},"rawWidget":"sectionLabel","widget":"label"}],
@@ -185,7 +192,8 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1014,"y":50},"name":"LAYOUT_MIXER3","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       }
     ],
     "variantName": "0,7",

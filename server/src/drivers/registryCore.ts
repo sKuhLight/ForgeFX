@@ -40,6 +40,7 @@ import {
 // model, save, …). Surfaced via /device so Axis drives its UI from what each model actually supports,
 // instead of hardcoded per-model assumptions.
 import { FM3_DESCRIPTOR, FM9_DESCRIPTOR, AXEFX3_DESCRIPTOR, VP4_DESCRIPTOR } from 'forgefx-midi/devices/gen3';
+import { EDITOR_GEOMETRY_SCHEMA, EDITOR_GEOMETRY_RESOLVER, VERSION as CODEC_VERSION } from 'forgefx-midi';
 import { AM4_DESCRIPTOR } from 'forgefx-midi/devices/am4';
 import { AXEFX2_DESCRIPTOR } from 'forgefx-midi/devices/gen2';
 import { AXEFXGEN1_DESCRIPTOR } from 'forgefx-midi/devices/gen1';
@@ -47,7 +48,7 @@ import { TRANSPORT_TIMEOUT_CODE, isTransportTimeout, type Transport, type Conn, 
 import { DEFAULT_PROFILE, PROFILES, profileForModel, profileForKey, runtimeProfileFrom, type DeviceProfile } from '../devices.js';
 import { checkProfileSchema, forgetProfileVerdict, lastProfileVerdict, profileSummaryOf, type ProfileSummary, type ProfileVerdict } from '../profileSchema.js';
 import { deviceCacheKey } from '../profileCatalog.js';
-import { createGen3Driver, GEN3_SHUNT_BASE } from './gen3.js';
+import { createGen3Driver, GEN3_SHUNT_BASE, GEN3_VIRTUAL_EFFECTS } from './gen3.js';
 import { createAm4Driver, type Am4Driver } from './am4.js';
 import { createGen2Driver } from './gen2.js';
 import { createGen1Driver } from './gen1.js';
@@ -57,6 +58,7 @@ import { definitionsDrift, type AppliedDefinitions } from './definitionsDiff.js'
 import { assertRawProbeAllowed } from './sendPolicy.js';
 import { cadenceFor, isTelemetryMode, TELEMETRY_MODES, type TelemetryMode, type CadenceProfile } from './telemetryProfiles.js';
 import { walkScopeGates, type WalkScopeGates, type WalkScopeOverride } from '../services/walkScope.js';
+import { metronomePidsForModel } from '../services/metronome.js';
 
 /** Device-cache doc key for the deviceCaches store collection (`<model-hex>_<major>p<minor>`): defined in
  *  profileCatalog.ts (the gen-3 driver keys its `definitions` events by it too), re-exported here for its callers. */
@@ -123,14 +125,8 @@ const DESCRIPTOR_BY_MODEL: Record<number, { capabilities: Record<string, unknown
   0x15: AM4_DESCRIPTOR as never
 };
 
-// Gen-3 virtual effects Axis exposes as rail screens (ToolRail's VIRTUAL map + the Modifier flyout's
-// effectId 3) — surfaced in the capabilities DTO so the client stops hardcoding them per model.
-const GEN3_VIRTUAL_EFFECTS: readonly { eid: number; slug: string; name: string }[] = [
-  { eid: 1, slug: 'global', name: 'Setup' },
-  { eid: 2, slug: 'controllers', name: 'Controllers' },
-  { eid: 3, slug: 'modifier', name: 'Modifier' },
-  { eid: 199, slug: 'fc', name: 'Footswitches' }
-];
+// Gen-3 virtual effects (GEN3_VIRTUAL_EFFECTS in gen3.ts) are surfaced in the capabilities DTO so the client
+// stops hardcoding them per model.
 // gen-3 grid shunt effect-id base (GEN3_SHUNT_BASE, shunt eids = 1024+); the AM4's linear chain has no shunts.
 
 // Per-transport-instance idempotency flag for #instrumentTransport (double-wrapping would double-count
@@ -271,6 +267,7 @@ export class DeviceRegistry {
     getCadence: () => this.#cadence(),
     getFirmware: () => this.#firmware, // read at call time: drivers are built before detect() reads it
     getLayoutFirmware: () => this.layoutFirmware(),
+    getLayoutFirmwareInfo: () => this.layoutFirmwareInfo(),
     walkScope: () => this.walkScopeGates()
   };
 
@@ -278,9 +275,17 @@ export class DeviceRegistry {
    *  known, else the last one the connected unit reported (`#lastFirmware`, only while the identified model is the one
    *  it came from), else null (the newest firmware). No device traffic. */
   layoutFirmware(): { major: number; minor: number } | null {
-    if (this.#firmware) return { major: this.#firmware.major, minor: this.#firmware.minor };
+    return this.layoutFirmwareInfo().firmware;
+  }
+
+  /** @see layoutFirmware — the same firmware PLUS where it came from: `running` (this session's read), `last-known`
+   *  (an earlier read of the same connected unit) or `newest` (nothing was ever read, the newest layout applies).
+   *  Served on the block-params `selection` and in /diag's `layout` block. No device traffic. */
+  layoutFirmwareInfo(): { firmware: { major: number; minor: number } | null; source: 'running' | 'last-known' | 'newest' } {
+    if (this.#firmware) return { firmware: { major: this.#firmware.major, minor: this.#firmware.minor }, source: 'running' };
     const last = this.#lastFirmware;
-    return last && last.modelId === this.#modelId ? { major: last.major, minor: last.minor } : null;
+    if (last && last.modelId === this.#modelId) return { firmware: { major: last.major, minor: last.minor }, source: 'last-known' };
+    return { firmware: null, source: 'newest' };
   }
 
   /** The walk-scope gates of the identified model on the running firmware (services/walkScope.ts): the verified
@@ -540,6 +545,15 @@ export class DeviceRegistry {
       // event's counters); telemetryMode surfaces the active cadence mode + its currently-active loops.
       telemetryMode: this.#telemetryMode,
       traffic: { ...this.#traffic, since: this.#trafficSince, loops: this.#activeLoops() },
+      // WP10: the layout geometry this server can serve + the firmware the layouts are resolved for. Reads
+      // registry state only — no detection, no device traffic.
+      layout: {
+        firmware: this.layoutFirmwareInfo().firmware,
+        firmwareSource: this.layoutFirmwareInfo().source,
+        codecVersion: CODEC_VERSION || 'unknown',
+        geometrySchema: EDITOR_GEOMETRY_SCHEMA,
+        resolver: EDITOR_GEOMETRY_RESOLVER
+      },
       listError
     };
   }
@@ -655,7 +669,22 @@ export class DeviceRegistry {
       // definitions to go by. Present on every device (drivers without it say genericParams:false). Appended
       // here, right after virtualEffects, so it lands before telemetryControl/supportsSave in
       // #capabilitiesDto and the pretty-printed caps diff stays additive-only (its ordering contract).
-      definitions: this.#definitionsCaps(mid, d)
+      definitions: this.#definitionsCaps(mid, d),
+      // GLOBAL metronome (GET/PUT /metronome): the model's own catalog must name the four GLOBAL rows (toggle +
+      // three levels) and the two CONTROLLERS rows (tempo + tempo-to-use). Gen-3 grid trio only; absent
+      // (undefined) on AM4 / VP4 / gen-2 / gen-1. Appended after `definitions` (additive-only ordering).
+      metronome: metronomePidsForModel(mid) ? { read: !!d.blockParams, write: !!d.setParam } : undefined,
+      // The device's own block-graph traces (GET /preset/blocks/:eid/curve, e.g. the cab Align IR traces):
+      // the telemetry cap AND the route method, so a device that serves none says false (FM3 only today).
+      // Appended after `metronome` (additive-only ordering).
+      graphCurves: !!c.telemetry.graphCurves && !!d.blockCurve,
+      // `paramScope` on the classic block params (the served params the block's current type/variant does not
+      // show): the driver cap AND the route method, so a device that serves none says false. Appended after
+      // `graphCurves` (additive-only ordering).
+      paramScope: !!c.paramScope && !!d.blockParams,
+      // WP10 source geometry on `?geometry=1`: the driver's own cap (its editor geometry AND the model's block
+      // visuals) AND the route method, like the other caps. Appended after `paramScope` (additive-only ordering).
+      layoutGeometry: !!c.layoutGeometry && !!d.blockParams
     };
   }
 

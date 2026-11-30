@@ -75,10 +75,12 @@ export type UnresolvedReason =
 export type { HiddenParam, ParamWidget };
 
 /** One continuous param of the classic response. `unresolved` is additive: set only on a value that was
- *  invented (the number is kept for compatibility). */
-export interface NamedParam { id: number; name: string; value: number; norm: number; unit?: string; min?: number; max?: number; log?: boolean; unresolved?: UnresolvedReason; }
-/** One selector param of the classic response. */
-export interface EnumParam { id: number; name: string; value: number; options: { value: number; label: string }[]; unresolved?: UnresolvedReason; }
+ *  invented (the number is kept for compatibility). `admitted` marks an entry the F-17/F-18 classification
+ *  fixes ADD (a float-row selector / a layout meter): Axis ignores those entries when it recognises an
+ *  untouched old Default board, so that board upgrades once instead of looking user-arranged. */
+export interface NamedParam { id: number; name: string; value: number; norm: number; unit?: string; min?: number; max?: number; log?: boolean; unresolved?: UnresolvedReason; admitted?: 'floatRow' | 'meter'; }
+/** One selector param of the classic response (see NamedParam's `admitted`). */
+export interface EnumParam { id: number; name: string; value: number; options: { value: number; label: string }[]; unresolved?: UnresolvedReason; admitted?: 'floatRow' | 'meter'; }
 
 /** What the generic response says about every param besides its value. */
 export interface ParamMeta {
@@ -366,6 +368,14 @@ export interface DefinitionsDiffDTO {
   instances?: ProfileCoverage['instances'];
 }
 
+/** Additive `paramScope` on the classic block-params response (gen-3 III / FM3 / FM9; capability `paramScope`):
+ *  the served params the block's current type/variant does not show. `inactive` ids are shown by another variant,
+ *  selector page or firmware; `extra` ids no page of any variant shows. Both sorted and de-duplicated. */
+export interface ParamScopeDTO {
+  inactive: number[];
+  extra: number[];
+}
+
 /** `GET /preset/blocks/:eid/params` as classic clients know it. */
 export interface BlockParamsDTO {
   block: string; slug: string; page: number;
@@ -377,6 +387,9 @@ export interface BlockParamsDTO {
   blockState?: BlockStateDTO;
   /** Additive `visuals`: the read-only displays the block can show (capability `blockVisuals`). */
   visuals?: BlockVisualDTO[];
+  /** Additive `paramScope`: the served params the block's current type/variant does not show (capability
+   *  `paramScope`). Absent for virtual screens, which keep their whole catalog. */
+  paramScope?: ParamScopeDTO;
 }
 /** The generic response (`?generic=1`): every param the block has on the connected device, values that are
  *  `null` where none could be resolved, and a `definitions` block. A client tells it from the classic one
@@ -396,6 +409,9 @@ export interface BlockParamsOpts {
    *  read: the Axis board build asks for the layout only, so opening a block does not queue behind the
    *  telemetry poll on a busy serial link. */
   observe?: boolean;
+  /** Serve the WP10 source geometry (`?geometry=1`): page ids, row indices, control ordinals, per-occurrence
+   *  rects and the layout `source` / `selection` / `revision` stamps. Off = the pre-WP10 payload byte-for-byte. */
+  geometry?: boolean;
 }
 
 /** The block's Scene Ignore toggle on its ACTIVE channel (the param is per channel). `paramId` is the
@@ -573,6 +589,13 @@ export interface DriverCapabilities {
    *  layout graph slots stamped with their normalised `graphKey`. Gen-3 grid units (FM3 / FM9 /
    *  Axe-Fx III) only. */
   blockVisuals: boolean;
+  /** The classic block-params response carries `paramScope` (served params the current type/variant does
+   *  not show). Gen-3 grid units with editor layouts only; absent = false. */
+  paramScope?: boolean;
+  /** The block-params response serves WP10 source geometry on `?geometry=1` (page ids, row indices,
+   *  control ordinals + rects, `source` / `selection` / `revision`). Requires the device's editor geometry
+   *  and its block visuals. Gen-3 grid units only; absent = false. */
+  layoutGeometry?: boolean;
   /** The server exposes GET/PUT /telemetry/config (cadence-mode control). Registry-level, not per-driver
    *  — advertised on every device so Axis can show the telemetry-mode control unconditionally. */
   telemetryControl?: boolean;
@@ -623,6 +646,10 @@ export interface DriverCtx {
    *  change or a model change. Null when no read of this unit ever answered. Optional: a ctx without it evaluates the
    *  layouts against `getFirmware`. */
   getLayoutFirmware?(): { major: number; minor: number } | null;
+  /** The layout firmware AND where it came from (`running` = this session's read of the connected unit,
+   *  `last-known` = an earlier read of the same unit, `newest` = nothing was ever read). `layoutFirmwareInfo`
+   *  on the registry is the source of truth; drivers without it report `getFirmware` as `running`. */
+  getLayoutFirmwareInfo?(): { firmware: { major: number; minor: number } | null; source: 'running' | 'last-known' | 'newest' };
   /** The walk-scope gates of the running firmware (services/walkScope.ts; the registry's `walkScopeGates`), read at
    *  call time. Optional: a ctx without it has every gate closed. */
   walkScope?(): WalkScopeGates;

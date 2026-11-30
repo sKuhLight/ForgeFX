@@ -7,9 +7,12 @@
 // the router uses a tiny status recorder), so the exact same code produces the exact same
 // status+body on both surfaces. NO node:/fastify imports — this module must load in a browser.
 import type { DeviceRegistry } from '../drivers/registryCore.js';
-import { EmptyPresetError, type BlockParamsOpts } from '../drivers/types.js';
+import { EmptyPresetError, type BlockParamsDTO, type BlockParamsOpts, type ParamScopeDTO } from '../drivers/types.js';
+import { DEV_HOOKS_ENV, devHooksEnabled, processEnv } from '../devHooks.js';
+import type { DeviceLayoutControl } from '../devices.js';
 import { presetDumpFramesViolation } from '../drivers/sendPolicy.js';
 import { definitionsDiff, parseDefinitionsDiffQuery } from '../drivers/definitionsDiff.js';
+import { metronomePidsForModel, parseMetronomePatch, readMetronome, writeMetronome } from '../services/metronome.js';
 
 /** The one reply capability the shared handlers need: set the response status. FastifyReply's
  *  `code()` matches; the runtime router records the status into its RouterResponse. */
@@ -20,6 +23,12 @@ export interface StatusSink { code(statusCode: number): unknown }
  *  `['1', '0']`), URLSearchParams.get returns its first value. */
 export function genericFlag(raw: unknown): boolean {
   return (Array.isArray(raw) ? raw[0] : raw) === '1';
+}
+
+/** The `?geometry=1` opt-in of GET /preset/blocks/:eid/params (WP10 source geometry), parsed exactly like
+ *  `genericFlag`. */
+export function geometryFlag(raw: unknown): boolean {
+  return genericFlag(raw);
 }
 
 export function createUnifiedHandlers(registry: DeviceRegistry) {
@@ -118,6 +127,84 @@ export function createUnifiedHandlers(registry: DeviceRegistry) {
       const d = await driver();
       if (!d.blockParams) return unsupported(reply, 'blockParams');
       return await d.blockParams(addr, opts);
+    } catch (e) { reply.code(503); return { error: (e as Error).message }; }
+  };
+  // GET /diag/layout/:eid — WP10 DEVELOPMENT dump of one block's resolved source geometry. Only with the
+  // explicit dev-hook opt-in (FORGEFX_DEV_HOOKS=1, never in production); 403 otherwise on both surfaces.
+  // Reads the block with geometry ON and flattens the layout into the diagnostic report.
+  // Return type is `unknown` on purpose: the report carries codec geometry objects verbatim, which must not be
+  // pulled into this module's inferred handler-bundle type.
+  const layoutDiagH = async (reply: StatusSink, addr: number): Promise<unknown> => {
+    if (!devHooksEnabled(processEnv())) {
+      reply.code(403);
+      return { error: 'forbidden', reason: `development hooks are off (${DEV_HOOKS_ENV}=1)` };
+    }
+    try {
+      const d = await driver();
+      if (!d.blockParams) return unsupported(reply, 'blockParams');
+      if (!d.capabilities.layoutGeometry) return unsupported(reply, 'layoutGeometry');
+      const body = (await d.blockParams(addr, { geometry: true, observe: false })) as BlockParamsDTO;
+      const layout = body.layout;
+      if (!layout) return { eid: addr, selection: null, source: null, revision: null, pages: [], occurrences: [], catalog: { dials: 0, selectors: 0, served: 0 } };
+      const servedIds = new Set<number>([...body.named.map((n) => n.id), ...body.enums.map((e) => e.id)]);
+      const scope: ParamScopeDTO | undefined = body.paramScope;
+      // An occurrence's scope is where its param sits for this block's current type/variant: `active` = this
+      // block's own placed control, `inactive`/`extra` = the served-param scope lists, null = no own param
+      // (a cross-block reference, an `unbound` row, or a decorative control).
+      const scopeOf = (c: DeviceLayoutControl): 'active' | 'inactive' | 'extra' | null => {
+        if (c.crossBlock || c.unbound) return null;
+        const ids = [c.paramId, c.boundParamId].filter((id): id is number => id != null);
+        if (ids.some((id) => scope?.inactive.includes(id))) return 'inactive';
+        if (ids.some((id) => scope?.extra.includes(id))) return 'extra';
+        return ids.length > 0 ? 'active' : null;
+      };
+      const occurrences = layout.pages.flatMap((page) =>
+        // page-level controls keep the codec's type; the binding keys ride on the served row controls
+        [...page.rows.flatMap((row) => row.controls), ...((page.pageControls ?? []) as DeviceLayoutControl[])].map((c) => ({
+          oid: c.oid ?? null,
+          label: c.label,
+          paramName: c.paramName,
+          paramId: c.paramId,
+          boundParamId: c.boundParamId ?? null,
+          owner: c.crossBlock?.family ?? null,
+          rawWidget: c.rawWidget,
+          placement: c.placement ?? null,
+          rect: c.geo?.rect ?? null,
+          how: c.geo?.how ?? null,
+          issue: c.geo?.issue ?? null,
+          // a cross-block reference or an `unbound` row must never pass as a served param just because its pid
+          // coincides with one of this block's
+          served: !c.crossBlock && c.unbound !== true && c.paramId != null && (servedIds.has(c.paramId) || (c.boundParamId != null && servedIds.has(c.boundParamId))),
+          scope: scopeOf(c),
+          page: page.name
+        }))
+      );
+      return {
+        eid: addr,
+        selection: layout.selection ?? null,
+        source: layout.source ?? null,
+        revision: layout.revision ?? null,
+        pages: layout.pages.map((p) => ({
+          name: p.name,
+          id: p.id ?? null,
+          status: p.geometry?.status ?? null,
+          canvas: p.geometry?.canvas ?? null,
+          parameters: p.geometry?.parameters ?? null,
+          mixer: p.geometry?.mixer ?? null,
+          side: p.geometry?.side ?? null,
+          issues: p.geometry?.issues ?? []
+        })),
+        occurrences,
+        catalog: {
+          dials: body.named.length,
+          selectors: body.enums.length,
+          served: servedIds.size,
+          pages: layout.pages.length,
+          occurrences: occurrences.length,
+          inactive: scope?.inactive.length ?? 0,
+          extra: scope?.extra.length ?? 0
+        }
+      };
     } catch (e) { reply.code(503); return { error: (e as Error).message }; }
   };
   // Unified param write: {value, continuous}. continuous:true → the driver's normalized write
@@ -221,6 +308,39 @@ export function createUnifiedHandlers(registry: DeviceRegistry) {
     if (typeof meters === 'boolean') registry.setMeterDemand(meters);
     return registry.getTelemetryConfig();
   };
+  // GLOBAL metronome: block 1 (enable + three output levels) composed with block 2 (tempo + tempo-to-use).
+  // A read we cannot resolve answers `{supported:true, values:null}` — never a 500 (a GLOBAL body is
+  // non-positional, so a profile/firmware change can blank it). The write is partial and sequential.
+  const metronomeH = async (reply: StatusSink) => {
+    const d = await driver();
+    if (!metronomePidsForModel(d.modelId) || !d.blockParams) return unsupported(reply, 'metronome');
+    try {
+      return { supported: true, values: await readMetronome(d) };
+    } catch {
+      return { supported: true, values: null };
+    }
+  };
+  const metronomeSetH = async (reply: StatusSink, body: unknown) => {
+    const d = await driver();
+    if (!metronomePidsForModel(d.modelId) || !d.setParam) return unsupported(reply, 'metronome');
+    // Shape guard (both HTTP surfaces share this handler): a non-array `levels` or a non-boolean `enabled`
+    // answers 400 instead of throwing to a 500 / writing a truthy string.
+    const parsed = parseMetronomePatch(body);
+    if (!parsed.ok) {
+      reply.code(400);
+      return { error: parsed.error };
+    }
+    const r = await writeMetronome(d, parsed.patch);
+    if (!r.ok) {
+      reply.code(r.status ?? 400);
+      return { error: r.error ?? 'bad-request' };
+    }
+    try {
+      return { supported: true, values: await readMetronome(d) };
+    } catch {
+      return { supported: true, values: null };
+    }
+  };
   // Offline preset decode with model-byte dispatch: sniff frame[4] of the first F0 frame. 0x15 →
   // the AM4 offline decoder (works whatever unit is attached — decode touches no transport);
   // anything else → the active driver's gen-3 decode, byte-identical to the pre-Phase-6 behavior.
@@ -266,10 +386,11 @@ export function createUnifiedHandlers(registry: DeviceRegistry) {
 
   return {
     driver, unsupported, decodeFail,
-    gridH, presetGridH, presetSummaryH, presetParamsH, blocksH, sceneStateH, blockParamsH, setParamH, bypassH, sceneSetH,
+    gridH, presetGridH, presetSummaryH, presetParamsH, blocksH, sceneStateH, blockParamsH, layoutDiagH, setParamH, bypassH, sceneSetH,
     presetSelectH, presetStoreH, presetNameH, locationsH,
     backupH, restoreH, fwValidateH, deviceParamH, modModelH,
     telemetryConfigH, telemetrySetH,
+    metronomeH, metronomeSetH,
     decodeH, decodeBytes,
     definitionsDiffH
   };

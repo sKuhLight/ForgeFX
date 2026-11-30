@@ -973,7 +973,7 @@ class Am4Driver implements DeviceDriver {
    *  (one instance per type; see BLOCK_TYPE_VALUES). `page` is the block's own type code, which the palette
    *  hands straight back to placeCell → buildSetBlockType. Without this the palette is empty and "add FX"
    *  silently does nothing. `paramCount`/`typeCount` are derived from KNOWN_PARAMS for a richer palette row. */
-  blocksCatalog(): { slug: string; family: string; instance: number; name: string; page: number; paramCount: number; typeCount: number }[] {
+  blocksCatalog(): { slug: string; family: string; instance: number; name: string; page: number; paramCount: number; typeCount: number; label: string; group: string; sortKey: string; labelSource: 'roster' }[] {
     const catalog = Object.values(KNOWN_PARAMS) as Param[];
     return (Object.entries(BLOCK_TYPE_VALUES) as [string, number][])
       .filter(([slug]) => slug !== 'none')
@@ -987,7 +987,11 @@ class Am4Driver implements DeviceDriver {
           name: am4BlockLabel(slug),
           page,
           paramCount: params.length,
-          typeCount: typeParam ? Object.keys(typeParam.enumValues ?? {}).length : 0
+          typeCount: typeParam ? Object.keys(typeParam.enumValues ?? {}).length : 0,
+          label: am4BlockLabel(slug),
+          group: slug === 'input' ? 'in' : slug === 'output' ? 'out' : slug === 'send' || slug === 'return' ? 'loop' : 'block',
+          sortKey: am4BlockLabel(slug).toLowerCase().replace(/[^a-z0-9]+/g, ''),
+          labelSource: 'roster' as const
         };
       });
   }

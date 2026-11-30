@@ -10,6 +10,7 @@
     "family": "MIXER",
     "pages": [
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1188,325"},
         "name": "Mixer",
         "rows": [
           {
@@ -35,7 +36,8 @@
           },
           {"controls":[{"label":"Level","paramId":12,"paramName":"MIXER_MASTER","rawWidget":"knob","widget":"knob"}],"section":"mixer"},
           {"controls":[{"label":"Balance","paramId":13,"paramName":"MIXER_PAN","rawWidget":"knob","widget":"knob"}],"section":"mixer"}
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1179,"y":50},"name":"LAYOUT_MIXER1","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       }
     ],
     "variantName": "Mixer",

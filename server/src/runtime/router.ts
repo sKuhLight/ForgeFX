@@ -27,7 +27,7 @@ import * as definitionsFile from '../services/definitionsFile.js';
 import * as blockProbe from '../services/blockProbe.js';
 import { blockHelpBySlug, helpIndex } from '../help.js';
 import { GRAPH_CURVE_SLOTS } from 'forgefx-midi/gen3/axe-fx-iii';
-import { createUnifiedHandlers, genericFlag } from './handlers.js';
+import { createUnifiedHandlers, genericFlag, geometryFlag } from './handlers.js';
 import { sendErrorStatus } from '../drivers/sendPolicy.js';
 import { putStoreDoc } from './services.js';
 import { FORBIDDEN_COLLECTION_BODY, isPrivateCollection, isWriteProtectedCollection } from './storeAccess.js';
@@ -390,9 +390,14 @@ export function createRouter(deps: RuntimeDeps): {
   on('GET', '/preset/blocks/:eid/params', (c) =>
     h.blockParamsH(c.reply, Number(c.params.eid), {
       observe: c.query.get('observe') !== '0',
-      generic: genericFlag(c.query.getAll('generic'))
+      generic: genericFlag(c.query.getAll('generic')),
+      // only on: the plain request hands the driver exactly the opts it always did (the parity suite pins them)
+      ...(geometryFlag(c.query.getAll('geometry')) ? { geometry: true } : {})
     })
   );
+  // WP10 development dump of a block's resolved source geometry — the dev-hook gate inside the handler answers
+  // 403 unless FORGEFX_DEV_HOOKS=1 (a browser runtime has no environment, so it is always off there).
+  on('GET', '/diag/layout/:eid', (c) => h.layoutDiagH(c.reply, Number(c.params.eid)));
   on('PUT', '/preset/blocks/:eid/params/:paramId', (c) => {
     const b = c.body as { value: number; continuous?: boolean };
     return h.setParamH(c.reply, Number(c.params.eid), Number(c.params.paramId), b.value, b.continuous ?? true);
@@ -488,6 +493,12 @@ export function createRouter(deps: RuntimeDeps): {
     const d = await driver();
     if (!d.tapTempo) return unsupported(c.reply, 'tapTempo');
     return d.tapTempo();
+  });
+  // GLOBAL metronome — the runtime twin of app.ts (same shared handlers, same statuses).
+  on('GET', '/metronome', (c) => h.metronomeH(c.reply));
+  on('PUT', '/metronome', (c) => {
+    const b = c.body as { enabled?: boolean; levels?: { paramId: number; value: number }[]; tempo?: number; tempoToUse?: number } | undefined;
+    return h.metronomeSetH(c.reply, b);
   });
   on('GET', '/scene', async (c) => {
     const d = await driver();

@@ -1,23 +1,24 @@
-// Float-row selectors on gen-3 blocks: the Axe-Fx III's `*_GLOBALMIX` toggles.
+// Float-row selectors on gen-3 blocks (F-17).
 //
-// The codec reports a param that carries a device label list under unit 'enum'. Thirteen III global-mix
-// toggles (OFF / ON over a 0..1 FLOAT range row) therefore stopped being knobs (the knob rule needs a
-// continuous unit) while the enum list only looked at enum-KIND rows: they listed nowhere and the block
-// editor lost the control. enumParams() now also admits them, as a deliberately narrow class (see
-// FLOAT_ROW_SELECTOR_NAME in gen3.ts) so that no other param changes category.
+// The codec reports a param that carries a device label list under unit 'enum'. A selector whose range row is a
+// 0..1 FLOAT row therefore stopped being a knob (the knob rule needs a continuous unit) while the enum list only
+// looked at enum-KIND rows: it listed nowhere and the block editor lost the control. enumParams() admits them by
+// a STRUCTURAL rule (gen3.ts `isFloatRowSelector`): unit 'enum', a float row spanning exactly 0..1, exactly two
+// device labels (OFF / ON), not a `*_BYPASS` flag, and a name that is a selector on at least one gen-3 device.
 //
 // The suite pins:
-//   • the admission rule on a synthetic family (unit, class name, float row spanning exactly 0..1 with exactly
-//     2 labels - the discrete write is only proven for a 0..1 toggle, so a 0..2 row with 3 labels is NOT
-//     admitted - one entry per wire paramId, type and bypass exclusions, enum-kind rows untouched);
-//   • per device (FM3 / FM9 / Axe-Fx III), against the pre-change enum rule restated independently here:
-//     the enum list differs from it by exactly the III's 13 global-mix toggles (none on FM3 / FM9), no
-//     enum is a knob, the numeric global-mix rows (no label list) are still knobs, and the labelled
-//     float rows that were never shown (KILLDRY, IR processing, CABINET_ZOOM ...) are still hidden;
-//   • end to end through blockParams() on the shipped III profile: the toggle is served as an enum with the
-//     device's OFF / ON labels (not as a knob), reads raw 0 / 1 / 32766 as OFF and 32768 / 65534 as ON, and its write
-//     is the discrete SET (sub 09 00, float32(ordinal)) the codec builds for a labelled param. The read
-//     always scales the normalized float-row value (raw/65534) onto the label range, so raw 1 (~0.0) is OFF;
+//   • the admission rule on a synthetic family (enum unit, a float row spanning exactly 0..1 with exactly 2
+//     labels — the discrete write is only proven for a 0..1 toggle, so a 0..2 row is NOT admitted —, the
+//     cross-device union guard, a missing label list, the bypass flag, one entry per wire paramId, type
+//     exclusion, enum-kind rows untouched);
+//   • per device (FM3 / FM9 / Axe-Fx III), against the pre-M3 enum rule restated independently here: the
+//     enum list differs from it by exactly the rows F-17 adds (III: 13 global-mix + 5 kill-dry, FM9: 2
+//     kill-dry, FM3: none), no enum is a knob, the numeric global-mix rows (no label list) are still knobs,
+//     and a labelled float row with NO label list (CABINET_ZOOM) stays hidden;
+//   • end to end through blockParams(): a float-row toggle is served as an enum with the device's OFF / ON
+//     labels (never as a knob), reads raw 0 / 1 / 32766 as OFF and 32768 / 65534 as ON, writes the discrete
+//     SET (sub 09 00, float32(ordinal)), and carries `admitted: 'floatRow'` only where F-17 added it (the
+//     migration marker Axis needs to recognise an untouched pre-M3 Default board);
 //     an enum-kind row keeps its ordinal-or-scaled read.
 // Mocked transport, no hardware.
 import { createGen3Driver, enumParams, knobParams } from '../../src/drivers/gen3.js';
@@ -35,13 +36,19 @@ const AXE3 = 0x10;
 const FM3 = 0x11;
 const FM9 = 0x12;
 
-/** The 13 III global-mix toggles that carry the device's OFF / ON list (family -> one param name per wire id). */
+/** The 13 III global-mix toggles the pre-M3 name class admitted (family -> one param name per wire id). */
 const III_TOGGLES: Record<string, string> = {
   PEQ: 'PEQ_GLOBALMIX', REVERB: 'REVERB_GLOBALMIX', DELAY: 'DELAY_GLOBALMIX', MULTITAP: 'MULTITAP_GLOBALMIX',
   CHORUS: 'CHORUS_GLOBALMIX', FLANGER: 'FLANGER_GLOBALMIX', ROTARY: 'ROTARY_GLOBALMIX', PHASER: 'PHASER_GLOBALMIX',
   FORMANT: 'FORMANT_GLOBALMIX', PITCH: 'PITCH_GLOBALMIX', SYNTH: 'SYNTH_GLOBALMIX', VOCODER: 'VOCODER_GLOBALMIX',
   MEGATAP: 'MEGATAP_GLOBALMIX',
 };
+/** The rows F-17 ADDS on the Axe-Fx III: the kill-dry toggles over 0..1 float rows (family -> name). */
+const III_NEW_KILLDRY: Record<string, string> = {
+  DELAY: 'DELAY_KILLDRY', MEGATAP: 'MEGATAP_KILLDRY', MULTITAP: 'MULTITAP_KILLDRY', PITCH: 'PITCH_KILLDRY', REVERB: 'REVERB_KILLDRY',
+};
+/** The rows F-17 ADDS on the FM9 (none on the FM3: its DELAY_KILLDRY is an enum-kind row already). */
+const FM9_NEW_KILLDRY: Record<string, string> = { DELAY: 'DELAY_KILLDRY', REVERB: 'REVERB_KILLDRY' };
 /** Global-mix rows the III ships WITHOUT a label list: numeric 0..1 dials. They stay knobs. */
 const III_NUMERIC_MIX = ['PLEX_GLOBALMIX', 'FDBKRET_GLOBALMIX', 'RINGMOD_GLOBALMIX', 'TENTAP_GLOBALMIX', 'RESONATOR_GLOBALMIX'];
 
@@ -90,45 +97,39 @@ function driverWith(profile: DeviceProfile, slug: string, raw: Record<number, nu
 type Rng = { kind: 'float' | 'enum'; displayMin: number; displayMax: number; typecode: number; step?: number };
 const rng = (kind: 'float' | 'enum', lo = 0, hi = 1): Rng => ({ kind, displayMin: lo, displayMax: hi, typecode: 0 });
 
-/** One family 'TEST' of single-rule params. Labels: pid 0..3, 5, 6, 9..12 and 14 carry a 2-entry OFF/ON
- *  list, pid 13 a 3-entry one. */
+/** One family 'DELAY' of single-rule params, named with real DELAY symbols: the cross-device union guard
+ *  reads the SHIPPED catalogs by (family, name), so a made-up family would admit nothing. Labels: every pid
+ *  below carries a 2-entry OFF/ON list except 5 (none) and 6 (an enum-kind row). */
 function synth(): DeviceProfile {
   return {
     model: AXE3, key: 'axe3', name: 'Axe3-float-row-test', rows: 6, cols: 14,
     defaultInstances: 1, instanceLimits: {},
     params: {
-      TEST: [
-        { paramId: 0, name: 'TEST_GLOBALMIX', unit: 'enum' }, // the class: 'enum' unit, float 0..1, 2 labels
-        { paramId: 1, name: 'TEST_KILLDRY', unit: 'enum' }, // same shape, not in the class
-        { paramId: 2, name: 'TEST_PERCENT_GLOBALMIX', unit: 'percent' }, // class name but a continuous unit
-        { paramId: 3, name: 'TEST_BADCOUNT_GLOBALMIX', unit: 'enum' }, // 0..2 with 2 labels: not an exact cover
-        { paramId: 4, name: 'TEST_NOLABELS_GLOBALMIX', unit: 'enum' }, // no label list at all
-        { paramId: 5, name: 'TEST_FRACTION_GLOBALMIX', unit: 'enum' }, // non-integral bounds
-        { paramId: 6, name: 'TEST_STUB_GLOBALMIX', unit: 'enum' }, // 0..0 placeholder row
-        { paramId: 7, name: 'TEST_ENUMROW', unit: 'enum' }, // a plain enum-kind row
-        { paramId: 8, name: 'TEST_ENUMSTUB', unit: 'enum' }, // enum-kind row with no span
-        { paramId: 9, name: 'TEST_DUP_GLOBALMIX', unit: 'enum' }, // first of a duplicate wire id
-        { paramId: 9, name: 'TEST_OLD_DUP_GLOBALMIX', unit: 'enum' }, // same wire id again: one entry only
-        { paramId: 10, name: 'TEST_TYPE_GLOBALMIX', unit: 'enum' }, // the family type selector id: excluded
-        { paramId: 11, name: 'TEST_BYPASS_GLOBALMIX', unit: 'enum', displayLabel: 'Bypass' }, // the bypass flag: excluded
-        { paramId: 12, name: 'TEST_NOROW_GLOBALMIX', unit: 'enum' }, // no range row at all
-        { paramId: 13, name: 'TEST_WIDE_GLOBALMIX', unit: 'enum' }, // 0..2 with 3 labels: an exact cover, but not 0..1
-        { paramId: 14, name: 'TEST_OFFSET_GLOBALMIX', unit: 'enum' }, // 1..2 with 2 labels: not a 0..1 row
+      DELAY: [
+        { paramId: 0, name: 'DELAY_KILLDRY', unit: 'enum' }, // admissible: enum unit, float 0..1, 2 labels
+        { paramId: 1, name: 'DELAY_FEED', unit: 'enum' }, // same shape, but no device ever makes it a selector
+        { paramId: 2, name: 'DELAY_MIX', unit: 'percent' }, // a continuous unit: stays a knob
+        { paramId: 3, name: 'DELAY_TYPE', unit: 'enum' }, // 0..2: not an exact 0..1 cover
+        { paramId: 4, name: 'DELAY_BYPASS', unit: 'enum' }, // the bypass flag: excluded by name
+        { paramId: 5, name: 'DELAY_TIMER', unit: 'enum' }, // no label list at all
+        { paramId: 6, name: 'DELAY_TIME', unit: 'enum' }, // a plain enum-KIND row (unchanged rule)
+        { paramId: 7, name: 'DELAY_LEVEL', unit: 'enum' }, // no range row
+        { paramId: 0, name: 'DELAY_KILLDRY', unit: 'enum' }, // same wire id again: one entry only
       ],
     },
     ranges: {
-      TEST: {
-        0: rng('float', 0, 1), 1: rng('float', 0, 1), 2: rng('float', 0, 1), 3: rng('float', 0, 2), 4: rng('float', 0, 1),
-        5: rng('float', 0, 1.5), 6: rng('float', 0, 0), 7: rng('enum', 0, 3), 8: rng('enum', 0, 0), 9: rng('float', 0, 1),
-        10: rng('float', 0, 1), 11: rng('float', 0, 1), 13: rng('float', 0, 2), 14: rng('float', 1, 2),
+      DELAY: {
+        0: rng('float', 0, 1), 1: rng('float', 0, 1), 2: rng('float', 0, 1), 3: rng('float', 0, 2),
+        4: rng('float', 0, 1), 5: rng('float', 0, 1), 6: rng('enum', 0, 3),
       },
     },
     rangeSections: {},
     rosterFor: () => [],
     enumLabelsFor: (family: string, paramId: number) => {
-      if (family !== 'TEST') return undefined;
-      if (paramId === 13) return ['OFF', 'MID', 'ON'];
-      return [0, 1, 2, 3, 5, 6, 9, 10, 11, 12, 14].includes(paramId) ? ['OFF', 'ON'] : undefined;
+      if (family !== 'DELAY') return undefined;
+      if (paramId === 5) return undefined; // no label list at all
+      if (paramId === 3) return ['OFF', 'MID', 'ON']; // an exact cover of the 0..2 span: the span guard rejects it
+      return ['OFF', 'ON'];
     },
     cabIrs: () => ({}),
     familyForEffectId: () => undefined,
@@ -153,46 +154,47 @@ export async function runFloatRowSelectorsTests(): Promise<void> {
   // ---- Case 1: the admission rule on a synthetic family ----------------------------------------
   const prof = synth();
   assertEqual(
-    enumParams(prof, 'TEST', 10).map((p) => p.name).join(','),
-    'TEST_GLOBALMIX,TEST_ENUMROW,TEST_DUP_GLOBALMIX',
-    'enum selection on the synthetic family (type id 10 excluded)',
+    enumParams(prof, 'DELAY', 6).map((p) => p.name).join(','),
+    'DELAY_KILLDRY',
+    'enum selection on the synthetic family (type id 6 excluded)',
   );
   assertEqual(
-    enumParams(prof, 'TEST').map((p) => p.name).join(','),
-    'TEST_GLOBALMIX,TEST_ENUMROW,TEST_DUP_GLOBALMIX,TEST_TYPE_GLOBALMIX',
-    'without a type id the type-id row is a plain float-row selector',
+    enumParams(prof, 'DELAY').map((p) => p.name).join(','),
+    'DELAY_KILLDRY,DELAY_TIME',
+    'without a type id the enum-kind row is listed too',
   );
-  assertEqual(knobParams(prof, 'TEST').some((p) => p.unit === 'enum'), false, 'an enum-unit float-row selector is never a knob');
-  assertEqual(
-    knobParams(prof, 'TEST').map((p) => p.name).join(','),
-    'TEST_PERCENT_GLOBALMIX',
-    'the class name on a continuous unit stays a knob, not an enum',
-  );
-  // The write path (continuous:false -> float32(ordinal), sub 09 00) is only proven for 0..1: a wider or
-  // shifted row is not admitted even when its label list covers the span exactly.
-  for (const name of ['TEST_WIDE_GLOBALMIX', 'TEST_OFFSET_GLOBALMIX', 'TEST_BADCOUNT_GLOBALMIX']) {
-    assert(!enumParams(prof, 'TEST').some((p) => p.name === name), `${name} (not exactly 0..1 with 2 labels) is not admitted`);
+  // The float-row selector is not a knob; the continuous unit keeps its dial whatever its span.
+  assertEqual(knobParams(prof, 'DELAY').map((p) => p.name).join(','), 'DELAY_MIX', 'a percent row stays a knob');
+  // The write path (continuous:false -> float32(ordinal), sub 09 00) is only proven for 0..1: a wider row is
+  // not admitted even when its label list covers the span.
+  for (const name of ['DELAY_TYPE']) {
+    assert(!enumParams(prof, 'DELAY').some((p) => p.name === name), `${name} (not exactly 0..1) is not admitted`);
+  }
+  // Each guard on its own: no label list, the bypass flag, and a name no device makes a selector.
+  for (const [pid, why] of [[5, 'no label list'], [4, 'the bypass flag'], [1, 'not a selector on any gen-3 device']] as const) {
+    const name = prof.params['DELAY']!.find((p) => p.paramId === pid && p.name !== 'DELAY_KILLDRY')!.name;
+    assert(!enumParams(prof, 'DELAY').some((p) => p.name === name), `${name} stays out (${why})`);
   }
   assertEqual(
-    prof.enumLabelsFor('TEST', 13)!.length,
-    prof.ranges['TEST']![13]!.displayMax - prof.ranges['TEST']![13]!.displayMin + 1,
-    'the 0..2 row carries a label list that exactly covers its span (the guard, not the cover check, rejects it)',
+    prof.enumLabelsFor('DELAY', 3)!.length,
+    prof.ranges['DELAY']![3]!.displayMax - prof.ranges['DELAY']![3]!.displayMin + 1,
+    'the 0..2 row carries a label list that exactly covers its span (the 0..1 guard rejects it, not the cover)',
   );
-  console.log('  drivers/float-row-selectors: admission rule (enum unit, class name, float row exactly 0..1 with exactly 2 labels, one per wire id, type/bypass out, enum rows as before)');
+  console.log('  drivers/float-row-selectors: admission rule (enum unit, float row exactly 0..1 with exactly 2 labels, union guard, bypass and label guards, one per wire id, type out, enum rows as before)');
 
   // ---- Cases 2-5: per device, against the shipped catalogs -------------------------------------
   const iii = profileForModel(AXE3);
   const fm3 = profileForModel(FM3);
   const fm9 = profileForModel(FM9);
 
-  // ---- Case 2: the III lists exactly the 13 global-mix toggles on top of the pre-change rule ----
+  // ---- Case 2: each device lists exactly the pre-M3 list plus the rows F-17 adds (incl. the Zoom rows) ------
   const extraByDevice: Record<string, string[]> = {};
   for (const dev of [iii, fm3, fm9]) {
     const extra: string[] = [];
     for (const family of Object.keys(dev.params)) {
       const now = enumParams(dev, family).map((p) => p.name);
       const before = legacyEnumNames(dev, family);
-      // The pre-change list stays whole and in order; only float-row selectors may be appended in between.
+      // The pre-M3 list stays whole and in order; only float-row selectors may be appended in between.
       let at = 0;
       for (const name of before) {
         const i = now.indexOf(name, at);
@@ -208,15 +210,25 @@ export async function runFloatRowSelectorsTests(): Promise<void> {
     }
     extraByDevice[dev.key] = extra;
   }
+  const expected = (m: Record<string, string>) => Object.entries(m).map(([f, n]) => `${f}.${n}`).sort().join(',');
+  // META-68: the label-less Zoom row joins where the editor draws a toggle for it (FM3 + III); FM9's Zoom
+  // has no layout control (an orphan row), so it stays hidden.
   assertEqual(
     [...extraByDevice['axe3']!].sort().join(','),
-    Object.entries(III_TOGGLES).map(([f, n]) => `${f}.${n}`).sort().join(','),
-    'the III gains exactly the 13 global-mix toggles',
+    [...Object.entries(III_TOGGLES).map(([f, n]) => `${f}.${n}`), ...Object.entries(III_NEW_KILLDRY).map(([f, n]) => `${f}.${n}`), 'CABINET.CABINET_ZOOM'].sort().join(','),
+    'the III gains exactly the 13 global-mix toggles, its 5 kill-dry toggles and its Zoom row',
   );
-  assertEqual(extraByDevice['fm3']!.length, 0, 'FM3: the enum list is exactly the pre-change one');
-  assertEqual(extraByDevice['fm9']!.length, 0, 'FM9: the enum list is exactly the pre-change one');
-  console.log(`  drivers/float-row-selectors: enum list vs the pre-change rule: axe3 +${extraByDevice['axe3']!.length} (global-mix toggles), fm3 +0, fm9 +0`);
-
+  assertEqual(
+    [...extraByDevice['fm9']!].sort().join(','),
+    expected(FM9_NEW_KILLDRY),
+    'FM9 gains exactly its 2 kill-dry toggles (its Zoom row has no layout control)',
+  );
+  assertEqual([...extraByDevice['fm3']!].sort().join(','), 'CABINET.CABINET_ZOOM', 'FM3 gains exactly its Zoom row (its kill-dry is an enum row)');
+  // the second path never admits a bypass flag (a 0..1 float row with labels and a layout toggle)
+  for (const dev of [iii, fm3, fm9]) {
+    assert(!enumParams(dev, 'CABINET').some((p) => /_BYPASS$/.test(p.name)), `${dev.key}: a CABINET_BYPASS flag is never admitted`);
+  }
+  console.log(`  drivers/float-row-selectors: enum list vs the pre-M3 rule: axe3 +${extraByDevice['axe3']!.length} (13 global-mix + 5 kill-dry + Zoom), fm9 +${extraByDevice['fm9']!.length} (kill-dry), fm3 +${extraByDevice['fm3']!.length} (Zoom)`);
   // ---- Case 3: the numeric global-mix dials stay dials; the old duplicate does not double the toggle
   for (const name of III_NUMERIC_MIX) {
     const family = name.split('_')[0]!;
@@ -228,18 +240,29 @@ export async function runFloatRowSelectorsTests(): Promise<void> {
   assertEqual(flanger[0]!.name, 'FLANGER_GLOBALMIX', 'the first catalog row of a shared wire id wins');
   console.log('  drivers/float-row-selectors: numeric global-mix rows stay knobs; the shared FLANGER wire id lists once');
 
-  // ---- Case 4: the class is narrow: labelled float rows that were never shown stay hidden -------
+  // ---- Case 4: CABINET_ZOOM — admitted on the devices whose editor draws a toggle for it ----------------
+  // The shipped catalogs carry NO label list for pid 40, so the M3 rule refused it. META-68 admits it when the
+  // device's discrete overlay bounds the row at exactly ordinal 1 AND the block's own layout draws a toggle:
+  // true on FM3 and III, false on FM9 (an orphan row with no layout control) — so only FM9 stays hidden.
+  for (const dev of [fm3, fm9, iii]) {
+    const zoom = dev.params['CABINET']?.find((q) => q.name === 'CABINET_ZOOM');
+    assert(!!zoom, `${dev.key} still has CABINET_ZOOM in its catalog (the check is not vacuous)`);
+    assertEqual(dev.enumLabelsFor('CABINET', zoom!.paramId), undefined, `${dev.key} CABINET_ZOOM has no device label list (the premise)`);
+    assertEqual(dev.ranges['CABINET']![zoom!.paramId]!.kind, 'float', `${dev.key} CABINET_ZOOM is a 0..1 float row (the premise)`);
+    assert(!knobParams(dev, 'CABINET').some((q) => q.name === 'CABINET_ZOOM'), `${dev.key} CABINET_ZOOM never becomes a knob`);
+    if (dev.key === 'fm9') assert(!enumParams(dev, 'CABINET').some((q) => q.name === 'CABINET_ZOOM'), 'FM9 CABINET_ZOOM stays hidden (no layout control)');
+    else assert(enumParams(dev, 'CABINET').some((q) => q.name === 'CABINET_ZOOM'), `${dev.key} CABINET_ZOOM is admitted (discrete ordinal 1 + a layout toggle)`);
+  }
   const hidden: [DeviceProfile, string, string][] = [
-    [iii, 'REVERB', 'REVERB_KILLDRY'], [iii, 'DELAY', 'DELAY_KILLDRY'], [iii, 'GLOBAL', 'GLOBAL_IRCAPTURE_PROCESS'],
-    [iii, 'GLOBAL', 'GLOBAL_DISPLAY_OFFSET'], [fm9, 'CABINET', 'CABINET_ZOOM'],
+    [iii, 'GLOBAL', 'GLOBAL_IRCAPTURE_PROCESS'], [iii, 'GLOBAL', 'GLOBAL_DISPLAY_OFFSET'],
   ];
   for (const [dev, family, name] of hidden) {
     const p = dev.params[family]?.find((q) => q.name === name);
     assert(!!p, `${dev.key} still has ${name} in its catalog (the check is not vacuous)`);
-    assert(!enumParams(dev, family).some((q) => q.name === name), `${dev.key} ${name} stays out of the enum list (a wider class is a separate decision)`);
+    assert(!enumParams(dev, family).some((q) => q.name === name), `${dev.key} ${name} stays out of the enum list`);
     assert(!knobParams(dev, family).some((q) => q.name === name), `${dev.key} ${name} stays out of the knobs`);
   }
-  console.log('  drivers/float-row-selectors: KILLDRY, IR processing, DISPLAY_OFFSET and CABINET_ZOOM stay hidden');
+  console.log('  drivers/float-row-selectors: CABINET_ZOOM admitted on FM3 + III (no labels, but ordinal 1 + a layout toggle), hidden on FM9; the III IR-processing/display-offset rows stay hidden');
 
   // ---- Case 5: end to end on the III, REVERB_GLOBALMIX: enum with OFF / ON, not a knob ----------
   const reverbToggle = iii.params['REVERB']!.find((p) => p.name === 'REVERB_GLOBALMIX')!;
@@ -255,6 +278,39 @@ export async function runFloatRowSelectorsTests(): Promise<void> {
     assertEqual(e!.value, want, `REVERB_GLOBALMIX raw ${raw} reads as ordinal ${want}`);
     assertEqual(JSON.stringify(e!.options), JSON.stringify([{ value: 0, label: 'OFF' }, { value: 1, label: 'ON' }]), 'options carry the device OFF / ON labels');
     assert(!served.named.some((n) => n.id === pid), 'REVERB_GLOBALMIX is not served as a knob');
+  }
+  // F-17's new rows are served the same way on FM9 — and only they carry the migration marker.
+  {
+    const killDry = fm9.params['DELAY']!.find((p) => p.name === 'DELAY_KILLDRY')!;
+    const { driver } = driverWith(fm9, 'delay', { [killDry.paramId]: 65534 });
+    const served = await driver.blockParams(eidOf('delay'));
+    const e = served.enums.find((x) => x.id === killDry.paramId);
+    assert(!!e, 'FM9 DELAY_KILLDRY is served in enums[] (F-17)');
+    assertEqual(e!.admitted, 'floatRow', 'DELAY_KILLDRY carries the F-17 migration marker');
+    assertEqual(JSON.stringify(e!.options), JSON.stringify([{ value: 0, label: 'OFF' }, { value: 1, label: 'ON' }]), 'OFF / ON from the device labels');
+    assert(!served.named.some((n) => n.id === killDry.paramId), 'DELAY_KILLDRY is not served as a knob');
+  }
+  {
+    const { driver } = driverWith(iii, 'reverb', {});
+    const served = await driver.blockParams(eidOf('reverb'));
+    assertEqual(served.enums.find((x) => x.name === 'REVERB_GLOBALMIX')?.admitted, undefined, 'a pre-M3 float-row selector carries no marker');
+  }
+  // META-68: the label-less Zoom row is served as a toggle with synthesized OFF / ON, and the Cab Align
+  // page keeps BOTH zoom graph slots (same key, different visibleIf) for the client to choose from.
+  {
+    const zoom = fm3.params['CABINET']!.find((p) => p.name === 'CABINET_ZOOM')!;
+    const { driver } = driverWith(fm3, 'cab', {});
+    const served = await driver.blockParams(eidOf('cab'));
+    const e = served.enums.find((x) => x.id === zoom.paramId);
+    assert(!!e, 'FM3 CABINET_ZOOM is served in enums[] (META-68)');
+    assertEqual(e!.admitted, 'floatRow', 'the Zoom row carries the migration marker');
+    assertEqual(JSON.stringify(e!.options), JSON.stringify([{ value: 0, label: 'OFF' }, { value: 1, label: 'ON' }]), 'OFF / ON are synthesized: the device ships no label list');
+    assert(!served.named.some((n) => n.id === zoom.paramId), 'CABINET_ZOOM is not served as a knob');
+    const all = (served.layout?.pages ?? []).flatMap((pg) => [...(pg.pageControls ?? []), ...pg.rows.flatMap((r) => r.controls)]);
+    const zoomSlots = all.filter((c) => c.widget === 'graph' && c.visibleIf?.paramId === zoom.paramId);
+    const states = new Set(zoomSlots.map((c) => JSON.stringify(c.visibleIf?.anyValue)));
+    assertEqual(states.size, 2, `both zoom graph slots are served (states ${JSON.stringify([...states])})`);
+    assert(zoomSlots.every((c) => c.size != null && c.size.w > 1), 'a zoom graph carries its widget size');
   }
   // An enum-KIND row (REVERB_LOWSLOPE, 0..1) keeps its ordinal-or-scaled read: raw 1 is the ordinal 1.
   const lowSlope = iii.params['REVERB']!.find((p) => p.name === 'REVERB_LOWSLOPE')!;

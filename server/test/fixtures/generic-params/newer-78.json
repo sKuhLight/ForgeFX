@@ -23,6 +23,7 @@
     "family": "CHORUS",
     "pages": [
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Basic",
         "pageControls": [{"graphKey":"lfo","label":"Chorus LFO","paramId":null,"paramName":null,"rawWidget":"graph_lfo","widget":"graph"}],
         "pageNum": 0,
@@ -56,9 +57,11 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1014,"y":50},"name":"LAYOUT_MIXER3","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       },
       {
+        "fixed": {"bypass":"1188,360","sceneIgnore":"1104,360"},
         "name": "Expert",
         "pageNum": 1,
         "rows": [
@@ -101,7 +104,8 @@
             ],
             "section": "mixer"
           }
-        ]
+        ],
+        "template": {"mixer":{"dx":85,"dy":180,"x":1014,"y":50},"name":"LAYOUT_MIXER3","parameters":{"dx":85,"dy":180,"x":305,"y":50}}
       }
     ],
     "variantName": "Chorus",
