@@ -35,10 +35,13 @@ each preset dump. Adding another gen-3 sibling = one row in the registry.
 
 ## Other families — separate codecs
 
-These share the envelope but have their own preset format + write opcodes, so they'll be added as
-their own codecs (+ profiles) rather than config:
+These share the envelope but have their own preset format + write opcodes and use separate codecs:
 
-- **Axe-Fx II** (`0x07`, gen-2): grid, X/Y channels, `fn=0x02` writes, Q8.02 values.
+- **Axe-Fx II XL+** (`0x07`, gen-2): driver with grid, X/Y channels and parameter writes.
+- **Axe-Fx II XL** (`0x06`, gen-2): experimental read-only driver for the current preset name and
+  block positions (`GET /preset/grid`). Routing, parameters, backup, preset selection and all writes
+  are not supported. The XL grid format and block names still need hardware verification; a read
+  error is reported instead of an empty grid. Restart the server after rebuilding `forgefx-midi`.
 - **AM4 / gen-1** (`0x15`): linear 4 slots, no grid, Q16 values.
 
 The portable core + the device-profile pattern carry over; the preset/write codec is per family.

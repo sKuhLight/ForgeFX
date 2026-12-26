@@ -12,11 +12,13 @@ import {
   buildSwitchPreset,
 } from 'forgefx-midi/gen2/axe-fx-ii';
 import { createGen2Driver } from '../../src/drivers/gen2.js';
+import { createGen2XlDriver } from '../../src/drivers/gen2xl.js';
 import type { DriverCtx, DeviceEvent } from '../../src/drivers/types.js';
 import { cadenceFor } from '../../src/drivers/telemetryProfiles.js';
 import { MockTransport, assert, assertEqual, hex } from '../helpers/mock.js';
+import { buildTestApp } from '../helpers/api.js';
 
-export const GEN2_CASE_COUNT = 9;
+export const GEN2_CASE_COUNT = 12;
 
 function makeDriver(): { driver: ReturnType<typeof createGen2Driver>; mock: MockTransport; events: DeviceEvent[] } {
   const mock = new MockTransport('midi', 'Axe-Fx II XL+');
@@ -105,5 +107,57 @@ export async function runGen2Tests(): Promise<void> {
     const { driver, mock } = makeDriver();
     await driver.placeCell(4, 12, AMP1);
     eqFrame(mock.sent[0], buildSetGridCell({ row: 4, col: 12, blockId: AMP1 }), 'gen2 placeCell bottom-right cell');
+  }
+
+  // XL reads only the model-specific grid and name; no write methods are exposed.
+  {
+    const mock = new MockTransport('midi', 'Axe-Fx II XL');
+    const ctx: DriverCtx = { transport: async () => mock, emit: () => {}, getCadence: () => cadenceFor(null, 'balanced') };
+    const driver = createGen2XlDriver(ctx);
+    const grid = [0xf0, 0, 1, 0x74, 0x06, 0x20, ...new Array<number>(48 * 4).fill(0), 0, 0xf7];
+    grid[6 + (4 * 3 + 1) * 4] = AMP1;
+    const name = [0xf0, 0, 1, 0x74, 0x06, 0x0f, 0x58, 0x4c, 0, 0, 0xf7];
+    mock.reply = (req) => req[5] === 0x20 ? [grid] : req[5] === 0x0f ? [name] : [];
+    const result = await driver.grid();
+    assertEqual(result.name, 'XL', 'XL name');
+    assertEqual(result.cells.length, 1, 'XL grid cell count');
+    assertEqual(result.cells[0].effectId, AMP1, 'XL effect');
+    assertEqual(result.cells[0].row, 1, 'XL row');
+    assertEqual(result.cells[0].col, 3, 'XL column');
+    assert(mock.sent.every((frame) => frame[4] === 0x06 && (frame[5] === 0x20 || frame[5] === 0x0f)), 'XL only sends model-specific reads');
+    assert(!driver.setParam && !driver.store && !driver.restorePreset && !driver.selectPreset && !driver.placeCell && !driver.setScene, 'XL writes absent');
+    assertEqual(driver.capabilities.supportsSave, false, 'XL save disabled');
+  }
+
+  // A reply from the XL+ must not be accepted as an XL grid.
+  {
+    const mock = new MockTransport('midi', 'Axe-Fx II XL');
+    const ctx: DriverCtx = { transport: async () => mock, emit: () => {}, getCadence: () => cadenceFor(null, 'balanced') };
+    const driver = createGen2XlDriver(ctx);
+    mock.reply = () => [[0xf0, 0, 1, 0x74, 0x07, 0x20, ...new Array<number>(48 * 4).fill(0), 0, 0xf7]];
+    let failed = false;
+    try { await driver.grid(); } catch { failed = true; }
+    assert(failed, 'XL rejects wrong-model grid');
+  }
+
+  // The actual HTTP routes must refuse edits without sending any MIDI frames.
+  {
+    const { app, mock } = await buildTestApp(0x06);
+    try {
+      const before = mock.sent.length;
+      const requests = [
+        { method: 'PUT' as const, url: '/preset/blocks/106/params/1', payload: { value: 0.5, continuous: true } },
+        { method: 'PUT' as const, url: '/preset/grid/cell', payload: { row: 1, col: 1, blockId: 106 } },
+        { method: 'POST' as const, url: '/preset/select', payload: { number: 1 } },
+        { method: 'POST' as const, url: '/preset/store', payload: { number: 1 } },
+      ];
+      for (const request of requests) {
+        const response = await app.inject(request);
+        assertEqual(response.statusCode, 501, `XL refuses ${request.url}`);
+      }
+      assertEqual(mock.sent.length, before, 'XL edit routes send no MIDI');
+    } finally {
+      await app.close();
+    }
   }
 }
