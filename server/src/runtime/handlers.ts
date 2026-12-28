@@ -129,6 +129,13 @@ export function createUnifiedHandlers(registry: DeviceRegistry) {
       return await d.blockParams(addr, opts);
     } catch (e) { reply.code(503); return { error: (e as Error).message }; }
   };
+  const modifierReadH = async (reply: StatusSink, eid: number, paramId: number) => {
+    try {
+      const d = await driver();
+      if (!d.readModifier) return unsupported(reply, 'modifierRead');
+      return await d.readModifier(eid, paramId);
+    } catch (e) { reply.code(e instanceof RangeError ? 400 : 503); return { error: (e as Error).message }; }
+  };
   // GET /diag/layout/:eid — WP10 DEVELOPMENT dump of one block's resolved source geometry. Only with the
   // explicit dev-hook opt-in (FORGEFX_DEV_HOOKS=1, never in production); 403 otherwise on both surfaces.
   // Reads the block with geometry ON and flattens the layout into the diagnostic report.
@@ -229,7 +236,7 @@ export function createUnifiedHandlers(registry: DeviceRegistry) {
     if (!d.selectPreset) return unsupported(reply, 'selectPreset');
     const r = await d.selectPreset(number);
     // `code` is ADDITIVE: the AM4 reports its bank-letter location code (e.g. "C02"); gen-3 doesn't.
-    return { ok: r.ok, number, ...(r.code != null ? { code: r.code } : {}) };
+    return { ok: r.ok, number, ...(r.code != null ? { code: r.code } : {}), ...(r.confirmed != null ? { confirmed: r.confirmed } : {}) };
   };
   const presetStoreH = async (reply: StatusSink, number?: number) => {
     const d = await driver();
@@ -243,9 +250,7 @@ export function createUnifiedHandlers(registry: DeviceRegistry) {
   // drivers don't implement it, so they keep the pre-Phase-6 {number, name:''} stub byte-identically.
   const presetNameH = async (n: number) => {
     const d = await driver();
-    if (d.storedPresetName) {
-      try { return await d.storedPresetName(n); } catch { /* device unreachable → stub below */ }
-    }
+    if (d.storedPresetName) return d.storedPresetName(n);
     return { number: n, name: '' };
   };
   const locationsH = async (reply: StatusSink) => {
@@ -388,7 +393,7 @@ export function createUnifiedHandlers(registry: DeviceRegistry) {
     driver, unsupported, decodeFail,
     gridH, presetGridH, presetSummaryH, presetParamsH, blocksH, sceneStateH, blockParamsH, layoutDiagH, setParamH, bypassH, sceneSetH,
     presetSelectH, presetStoreH, presetNameH, locationsH,
-    backupH, restoreH, fwValidateH, deviceParamH, modModelH,
+    backupH, restoreH, fwValidateH, deviceParamH, modModelH, modifierReadH,
     telemetryConfigH, telemetrySetH,
     metronomeH, metronomeSetH,
     decodeH, decodeBytes,

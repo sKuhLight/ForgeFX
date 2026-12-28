@@ -15,12 +15,13 @@ import {
   buildTunerPoll, buildCpuPoll, buildOutputMeterPoll, GEN3_OUTPUT_METERS, buildGetRawParamValue, createModernFractalCodec
 } from 'forgefx-midi/gen3/axe-fx-iii';
 import { buildIdentifyBroadcast } from 'forgefx-midi/shared';
+import { buildGetPresetNumber } from 'forgefx-midi/gen2/axe-fx-ii';
 import { parseAm4PresetDump } from 'forgefx-midi/am4';
 import { buildTestApp } from '../helpers/api.js';
 import { createRouter } from '../../src/runtime/router.js';
 import * as store from '../../src/store.js';
 import { __createRegistryForTest } from '../../src/drivers/registry.js';
-import { SendRejectedError, RAW_PROBE_MAX_BYTES } from '../../src/drivers/sendPolicy.js';
+import { SendRejectedError, RAW_PROBE_MAX_BYTES, rawProbeViolation } from '../../src/drivers/sendPolicy.js';
 import { MockTransport, assert, assertEqual, hex } from '../helpers/mock.js';
 
 /** A checksummed Fractal frame `F0 00 01 74 <model> <fn> <payload…> cs F7`. */
@@ -64,6 +65,19 @@ function am4Dump(smuggle = false): number[] {
 export const SEND_POLICY_CASE_COUNT = 15;
 
 export async function runSendPolicyTests(): Promise<void> {
+  {
+    const query = buildGetPresetNumber({ modelId: 0x06 });
+    assertEqual(rawProbeViolation(query, 0x06), null, 'exact XL current-preset query allowed');
+    for (const [bytes, model] of [
+      [query, -1],
+      [query, 0x07],
+      [frame(0x07, 0x14), 0x06],
+      [frame(0x06, 0x14, [0]), 0x06],
+      [[...query.slice(0, -2), query[query.length - 2]! ^ 1, 0xf7], 0x06],
+    ] as Array<[number[], number]>) {
+      assertEqual(rawProbeViolation(bytes, model)?.status, 403, 'other 0x14 frames remain blocked');
+    }
+  }
   const { app, registry, mock } = await buildTestApp(0x11); // FM3, real gen-3 driver
   const router = createRouter({ registry, store: store.defaultStore });
   const raw = (payload: unknown) => app.inject({ method: 'POST', url: '/debug/raw', payload: payload as object });

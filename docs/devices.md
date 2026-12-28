@@ -38,10 +38,30 @@ each preset dump. Adding another gen-3 sibling = one row in the registry.
 These share the envelope but have their own preset format + write opcodes and use separate codecs:
 
 - **Axe-Fx II XL+** (`0x07`, gen-2): driver with grid, X/Y channels and parameter writes.
-- **Axe-Fx II XL** (`0x06`, gen-2): experimental read-only driver for the current preset name and
-  block positions (`GET /preset/grid`). Routing, parameters, backup, preset selection and all writes
-  are not supported. The XL grid format and block names still need hardware verification; a read
-  error is reported instead of an empty grid. Restart the server after rebuilding `forgefx-midi`.
+- **Axe-Fx II XL** (`0x06`, gen-2): experimental driver for the active preset name and block positions
+  (`GET /preset/grid`), the active slot and name (`GET /preset`), stored preset names
+  (`GET /preset/locations` and `GET /presets/:n`), and selection (`POST /preset/select`).
+  Selection replaces the edit buffer and can discard unsaved changes. It is fire-and-forget: the response
+  reports `confirmed: false`; subsequent reads report the active slot independently. Current-slot reads
+  have been checked on one XL slot; other firmware and slots have not been independently verified.
+  Block parameters are available read-only through `GET /preset/blocks/:eid/params`. X/Y selection and
+  parameter names and calibration use the existing Axe-Fx II catalog and have not yet been independently
+  checked against the XL panel. Unknown formats are reported as unavailable; uncalibrated values are raw.
+  The modifier on a catalog-marked assignable parameter can be read via
+  `GET /preset/blocks/:eid/params/:paramId/modifier`; its source and field labels come from the device.
+  Reading Wah 1 Control with an External 1 modifier has been checked against one XL. Modifier edits are
+  not supported. Wah minimum and maximum frequencies, resonance and tracking are individually read from
+  the device's display values; 400 Hz, 2,000 Hz and 5.74 were checked on one XL. Tracking was also read
+  individually, but has not yet been compared with the device's display. When the first three are readable,
+  an illustrative wah response shows the sweep endpoints, not the actual pedal position or a measured curve.
+  Other values and firmware remain unverified.
+  Grid editing is experimental: isolated shunts and Chorus 1 were placed and removed on one XL; removal
+  of a Chorus feeding a shunt also removed its outgoing cable. Routing writes on that unit did not return
+  an ACK; the driver checks the resulting grid instead. The block catalog is derived from the gen-2
+  catalog: other blocks and instances, destination removal, and complex edits have not been verified on
+  this XL. A failed multi-step edit may leave partial changes, and removing or moving a block and undoing
+  it may not restore its settings. Parameter edits, backup, saving, and other edits are not supported.
+  Restart the server after rebuilding `forgefx-midi`.
 - **AM4 / gen-1** (`0x15`): linear 4 slots, no grid, Q16 values.
 
 The portable core + the device-profile pattern carry over; the preset/write codec is per family.

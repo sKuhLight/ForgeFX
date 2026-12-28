@@ -606,10 +606,12 @@ export class DeviceRegistry {
     const prof = grid ? profileForModel(mid) : null;
     return {
       presets: {
-        count: mid === 0x06 ? null : grid ? 512 : 104, // XL slot count not yet verified
+        count: mid === 0x06 ? d.presetCount ?? null : grid ? 512 : 104,
         addressing: grid ? 'numeric' : 'bankLetter',
         canRename: !!d.setPresetName,
+        canSelect: !!d.selectPreset,
         canScanNames: !!d.scanPresets,
+        canReadStoredName: !!d.storedPresetName,
         canDeepScan: c.presetDump,
         liveQuery: !!d.presetRef
       },
@@ -618,10 +620,11 @@ export class DeviceRegistry {
       // linear route with no cables, so gridRouting is false there while block placement still works.
       gridRouting: !!d.cable,
       gridCursorSelect: !!d.selectCell,
-      shuntBase: grid && mid !== 0x06 ? GEN3_SHUNT_BASE : null,
+      shuntBase: grid ? (mid === 0x06 ? 200 : GEN3_SHUNT_BASE) : null,
       // both codecs serve full param catalogs server-side (gen-3 tables + AM4 KNOWN_PARAMS) — Axis
       // can drop its client-side `!c.pack` gates on either device.
-      paramsWithoutPack: mid !== 0x06,
+      paramsWithoutPack: mid !== 0x06 || !!d.blockParams,
+      ...(d.blockParams && !d.setParam ? { blockParamsReadOnly: true } : {}),
       tempo: !!d.getTempo,
       tuner: c.telemetry.tuner,
       meters: {
@@ -632,7 +635,7 @@ export class DeviceRegistry {
       },
       sceneNamesWritable: !!d.setSceneName,
       fc: { model: c.fcModel, liveState: c.fcLiveRead },
-      modifiers: { model: (d.modifierModel?.() ?? null) != null, bind: c.modBind },
+      modifiers: { model: (d.modifierModel?.() ?? null) != null, bind: c.modBind, read: !!d.readModifier },
       cabIrs: c.cabIrs,
       // On-connect device-cache self-describe build (POST /device/cache/build). Gen-3 grid units only.
       selfDescribe: c.selfDescribe,
@@ -687,7 +690,8 @@ export class DeviceRegistry {
       paramScope: !!c.paramScope && !!d.blockParams,
       // WP10 source geometry on `?geometry=1`: the driver's own cap (its editor geometry AND the model's block
       // visuals) AND the route method, like the other caps. Appended after `paramScope` (additive-only ordering).
-      layoutGeometry: !!c.layoutGeometry && !!d.blockParams
+      layoutGeometry: !!c.layoutGeometry && !!d.blockParams,
+      gridEdit: c.gridEdit && !!d.placeCell
     };
   }
 
@@ -1052,7 +1056,8 @@ export class DeviceRegistry {
    *  policy (sendPolicy.ts) is enforced HERE, before the transport is opened or written: only a
    *  read/query frame for a known model, or — on a connected gen-3 unit — a frame byte-identical to a
    *  codec read/poll builder for that model (tuner/CPU/meter polls, tempo/scene GET, raw param-value
-   *  GET 0x1B as used by the FC read-back); anything else throws a 400/403 SendRejectedError. */
+   *  GET 0x1B as used by the FC read-back), or the exact current-preset query for a connected XL;
+   *  anything else throws a 400/403 SendRejectedError. */
   async rawRequest(bytes: number[]): Promise<string[]> {
     assertRawProbeAllowed(bytes, this.#modelId);
     const dev = await this.transport();

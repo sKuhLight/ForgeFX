@@ -27,6 +27,7 @@ type Caps = {
   slotModel: string;
   presets: { count: number; addressing: string; canRename: boolean; canScanNames: boolean; canDeepScan: boolean; liveQuery: boolean };
   gridRouting: boolean;
+  gridEdit: boolean;
   gridCursorSelect: boolean;
   shuntBase: number | null;
   paramsWithoutPack: boolean;
@@ -74,6 +75,7 @@ function checkGen3Common(caps: Caps, label: string, fullCapture = true): void {
   assertEqual(caps.presets.canDeepScan, true, `${label} presets.canDeepScan`);
   assertEqual(caps.presets.liveQuery, true, `${label} presets.liveQuery`);
   assertEqual(caps.gridRouting, true, `${label} gridRouting`);
+  assertEqual(caps.gridEdit, true, `${label} gridEdit`);
   assertEqual(caps.gridCursorSelect, true, `${label} gridCursorSelect`);
   assertEqual(caps.shuntBase, 1024, `${label} shuntBase`);
   assertEqual(caps.paramsWithoutPack, true, `${label} paramsWithoutPack`);
@@ -122,12 +124,14 @@ function checkBlockStateOrdering(caps: Caps, label: string): void {
     assertEqual(keys[metronomeAt + 1], 'graphCurves', `${label} metronome precedes graphCurves`);
     assertEqual(keys[metronomeAt + 2], 'paramScope', `${label} graphCurves precedes paramScope`);
     assertEqual(keys[metronomeAt + 3], 'layoutGeometry', `${label} paramScope precedes layoutGeometry`);
-    assertEqual(keys[metronomeAt + 4], 'telemetryControl', `${label} layoutGeometry precedes telemetryControl`);
+    assertEqual(keys[metronomeAt + 4], 'gridEdit', `${label} layoutGeometry precedes gridEdit`);
+    assertEqual(keys[metronomeAt + 5], 'telemetryControl', `${label} gridEdit precedes telemetryControl`);
   } else {
     assertEqual(keys[at + 4], 'graphCurves', `${label} definitions precede graphCurves`);
     assertEqual(keys[at + 5], 'paramScope', `${label} graphCurves precedes paramScope`);
     assertEqual(keys[at + 6], 'layoutGeometry', `${label} paramScope precedes layoutGeometry`);
-    assertEqual(keys[at + 7], 'telemetryControl', `${label} layoutGeometry precedes telemetryControl`);
+    assertEqual(keys[at + 7], 'gridEdit', `${label} layoutGeometry precedes gridEdit`);
+    assertEqual(keys[at + 8], 'telemetryControl', `${label} gridEdit precedes telemetryControl`);
   }
 }
 
@@ -260,6 +264,7 @@ async function am4(): Promise<void> {
     // unified GET /preset works on the AM4 and Axis shows the preset in the top bar.
     assertEqual(caps.presets.liveQuery, true, 'AM4 presets.liveQuery');
     assertEqual(caps.gridRouting, false, 'AM4 gridRouting');
+    assertEqual(caps.gridEdit, true, 'AM4 gridEdit');
     assertEqual(caps.gridCursorSelect, false, 'AM4 gridCursorSelect');
     assertEqual(caps.shuntBase, null, 'AM4 shuntBase');
     assertEqual(caps.paramsWithoutPack, true, 'AM4 paramsWithoutPack (KNOWN_PARAMS is server-side)');
@@ -313,6 +318,7 @@ async function gen1(): Promise<void> {
     assertEqual(caps.presets.canDeepScan, false, 'gen1 presets.canDeepScan (param region opaque)');
     assertEqual(caps.presets.liveQuery, false, 'gen1 presets.liveQuery (no live preset ref)');
     assertEqual(caps.gridRouting, false, 'gen1 gridRouting');
+    assertEqual(caps.gridEdit, false, 'gen1 gridEdit');
     assertEqual(caps.gridCursorSelect, false, 'gen1 gridCursorSelect');
     assertEqual(caps.shuntBase, null, 'gen1 shuntBase');
     assertEqual(caps.tempo, false, 'gen1 tempo');
@@ -684,14 +690,14 @@ async function definitionsKeyOrder(): Promise<void> {
       // slotCount (grid models) and grid (linear ones) are undefined, hence absent from the JSON; every other key is always there
       const previous = PREVIOUS_GRID_CAPS_KEYS.filter((k) => keys.includes(k) || (k !== 'slotCount' && k !== 'grid'));
       // the block-editor additions are appended after virtualEffects (additive-only, in this order)
-      const ADDED = ['blockState', 'blockVisuals', 'looperTelemetry', 'definitions', 'metronome', 'graphCurves', 'paramScope', 'layoutGeometry'];
+      const ADDED = ['blockState', 'blockVisuals', 'looperTelemetry', 'definitions', 'metronome', 'graphCurves', 'paramScope', 'layoutGeometry', 'gridEdit'];
       assertEqual(keys.filter((k) => !ADDED.includes(k)).join(','), previous.join(','), `${name}: every previous key keeps its place, none is added or dropped`);
       const tail = keys.slice(keys.indexOf('virtualEffects') + 1).join(',');
       assertEqual(
         tail,
         keys.includes('metronome')
-          ? 'blockState,blockVisuals,looperTelemetry,definitions,metronome,graphCurves,paramScope,layoutGeometry,telemetryControl,supportsSave'
-          : 'blockState,blockVisuals,looperTelemetry,definitions,graphCurves,paramScope,layoutGeometry,telemetryControl,supportsSave',
+          ? 'blockState,blockVisuals,looperTelemetry,definitions,metronome,graphCurves,paramScope,layoutGeometry,gridEdit,telemetryControl,supportsSave'
+          : 'blockState,blockVisuals,looperTelemetry,definitions,graphCurves,paramScope,layoutGeometry,gridEdit,telemetryControl,supportsSave',
         `${name}: the block-editor keys follow virtualEffects, definitions before telemetryControl`
       );
       // spotCheck (M4) is appended after portable: additive-only
