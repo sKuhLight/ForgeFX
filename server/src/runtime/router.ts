@@ -395,6 +395,8 @@ export function createRouter(deps: RuntimeDeps): {
       ...(geometryFlag(c.query.getAll('geometry')) ? { geometry: true } : {})
     })
   );
+  on('GET', '/preset/blocks/:eid/params/:paramId/modifier', (c) =>
+    h.modifierReadH(c.reply, Number(c.params.eid), Number(c.params.paramId)));
   // WP10 development dump of a block's resolved source geometry — the dev-hook gate inside the handler answers
   // 403 unless FORGEFX_DEV_HOOKS=1 (a browser runtime has no environment, so it is always off there).
   on('GET', '/diag/layout/:eid', (c) => h.layoutDiagH(c.reply, Number(c.params.eid)));

@@ -7,7 +7,7 @@ import { setProfileOverride, setConnOverride } from '../../src/transport/connect
 import type { Conn } from '../../src/transport/types.js';
 import { MockTransport, handshakeReply, isIdentifyBroadcast, assert, assertEqual, sleep } from '../helpers/mock.js';
 
-export const DETECTION_CASE_COUNT = 10;
+export const DETECTION_CASE_COUNT = 11;
 
 function makeRegistry(conn: Conn | null, mock: MockTransport): DeviceRegistry {
   return __createRegistryForTest({
@@ -136,6 +136,25 @@ async function serialAxe2(): Promise<void> {
   assertEqual(d.capabilities.slotModel, 'grid', 'Axe-Fx II is a grid device');
 }
 
+async function midiAxe2Xl(): Promise<void> {
+  const mock = new MockTransport('midi', 'Axe-Fx II XL');
+  mock.reply = (req) => (isIdentifyBroadcast(req) ? [handshakeReply(0x06)] : []);
+  const reg = makeRegistry({ transport: 'midi', id: 'Axe-Fx II', inId: 'Axe-Fx II', outId: 'Axe-Fx II' }, mock);
+  const result = await reg.detect();
+  assertEqual(result.modelId, 0x06, 'XL model');
+  assertEqual(result.supported, true, 'XL supported for reading');
+  assertEqual(result.capabilities?.supportsSave, true, 'XL save advertised');
+  assertEqual(result.capabilities?.paramsWithoutPack, true, 'XL parameters do not require a pack');
+  assertEqual(result.capabilities?.blockParamsReadOnly, undefined, 'XL parameters are editable');
+  assertEqual(result.capabilities?.gridEdit, true, 'XL grid editing is advertised separately');
+  assertEqual(result.capabilities?.shuntBase, 200, 'XL advertises its own shunt base');
+  assertEqual((result.capabilities?.virtualEffects as unknown[]).length, 0, 'XL does not advertise gen3 virtual effects');
+  const driver = await reg.driver();
+  assertEqual(driver.key, 'axe2xl', 'XL driver');
+  assertEqual(driver.modelId, 0x06, 'XL driver model');
+  assert(!driver.restorePreset && !driver.setChannel, 'XL restore and channel writes unavailable');
+}
+
 /** h. VP4 handshake reply model 0x14 → driver 0x14 'vp4' (linear 4-slot). */
 async function serialVp4(): Promise<void> {
   const mock = new MockTransport('midi', 'VP4');
@@ -193,6 +212,7 @@ export async function runDetectionTests(): Promise<void> {
   await noDevice();
   await silentUnknownMidi();
   await serialAxe2();
+  await midiAxe2Xl();
   await serialVp4();
   await portNameNewDevices();
   await serialGen1();

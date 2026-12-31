@@ -4,9 +4,8 @@
 //   • raw probes — POST /debug/raw → DeviceRegistry.rawRequest(): exactly ONE complete SysEx frame of at
 //     most RAW_PROBE_MAX_BYTES that is either a read/query frame for a known Fractal model
 //     (forgefx-midi/shared isQueryFrame — an allowlist; writes, dump/IR/firmware streams and update
-//     opcodes are refused) or, for a connected gen-3 unit, byte-identical to one of the codec's read/poll
-//     builders for that model (forgefx-midi/gen3/axe-fx-iii isGen3ReadPollFrame: tuner/CPU/meter polls,
-//     tempo/scene GET, raw param-value GET 0x1B).
+//     opcodes are refused), byte-identical to a gen-3 codec read/poll builder for the connected model,
+//     or byte-identical to the current-preset query for a connected Axe-Fx II XL.
 //   • preset-dump loads — the gen-3 driver's loadPresetBytes() (POST /preset/load and
 //     /version/:id/load|restore): exactly ONE well-formed preset dump for the CONNECTED model.
 //   • preset-dump restores — the shared restoreH (POST /preset/restore, /am4/preset/restore): every
@@ -17,6 +16,7 @@
 // NO node:/transport imports — registryCore and the drivers load in a browser.
 import { DEVICE_MODELS, isFractalHeaderFrame, isQueryFrame } from 'forgefx-midi/shared';
 import { isGen3ReadPollFrame } from 'forgefx-midi/gen3/axe-fx-iii';
+import { buildGetPresetNumber, MODEL_IDS } from 'forgefx-midi/gen2/axe-fx-ii';
 import { parsePresetDump } from 'forgefx-midi/devices/gen3';
 import { AM4_FUNC_PRESET_HEADER, AM4_FUNC_PRESET_CHUNK, AM4_FUNC_PRESET_FOOTER } from 'forgefx-midi/am4';
 
@@ -84,6 +84,10 @@ export function rawProbeViolation(bytes: readonly number[], connectedModel: numb
   }
   if (isQueryFrame(bytes)) return null;
   if (DEVICE_MODELS[connectedModel]?.gen === 3 && isGen3ReadPollFrame(bytes, connectedModel)) return null;
+  if (connectedModel === MODEL_IDS['axe-fx-ii-xl']) {
+    const query = buildGetPresetNumber({ modelId: connectedModel });
+    if (bytes.length === query.length && bytes.every((byte, i) => byte === query[i])) return null;
+  }
   return new SendRejectedError(403,
     `function ${hex2(bytes[5]!)} for model ${hex2(bytes[4]!)} is not an allowed read/query frame; raw probes are ` +
     'read-only (use the typed routes for edits, POST /preset/load for preset dumps)');

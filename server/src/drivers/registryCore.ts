@@ -51,6 +51,7 @@ import { deviceCacheKey } from '../profileCatalog.js';
 import { createGen3Driver, GEN3_SHUNT_BASE, GEN3_VIRTUAL_EFFECTS } from './gen3.js';
 import { createAm4Driver, type Am4Driver } from './am4.js';
 import { createGen2Driver } from './gen2.js';
+import { createGen2XlDriver } from './gen2xl.js';
 import { createGen1Driver } from './gen1.js';
 import { createVp4Driver } from './vp4.js';
 import type { DeviceDriver, DeviceEvent, DriverCtx, DriverCapabilities, DefinitionsCaps } from './types.js';
@@ -117,6 +118,7 @@ export interface TelemetryConfigDto { mode: TelemetryMode; effective: CadencePro
 
 const DESCRIPTOR_BY_MODEL: Record<number, { capabilities: Record<string, unknown> }> = {
   0x01: AXEFXGEN1_DESCRIPTOR as never,
+  0x06: { capabilities: { slot_model: 'grid', grid: { rows: 4, cols: 12 }, has_scenes: false, has_channels: false, supports_save: true } },
   0x07: AXEFX2_DESCRIPTOR as never,
   0x10: AXEFX3_DESCRIPTOR as never,
   0x11: FM3_DESCRIPTOR as never,
@@ -372,6 +374,7 @@ export class DeviceRegistry {
     if (cached) return cached;
     const make: Record<number, () => DeviceDriver> = {
       0x01: () => createGen1Driver(this.#ctx),
+      0x06: () => createGen2XlDriver(this.#ctx),
       0x07: () => createGen2Driver(this.#ctx),
       0x10: () => createGen3Driver(PROFILES[0x10]!, this.#ctx),
       0x11: () => createGen3Driver(PROFILES[0x11]!, this.#ctx),
@@ -603,10 +606,12 @@ export class DeviceRegistry {
     const prof = grid ? profileForModel(mid) : null;
     return {
       presets: {
-        count: grid ? 512 : 104, // 512 slots on every gen-3 unit; 104 (A01..Z04) on the AM4
+        count: mid === 0x06 ? d.presetCount ?? null : grid ? 512 : 104,
         addressing: grid ? 'numeric' : 'bankLetter',
         canRename: !!d.setPresetName,
+        canSelect: !!d.selectPreset,
         canScanNames: !!d.scanPresets,
+        canReadStoredName: !!d.storedPresetName,
         canDeepScan: c.presetDump,
         liveQuery: !!d.presetRef
       },
@@ -615,10 +620,11 @@ export class DeviceRegistry {
       // linear route with no cables, so gridRouting is false there while block placement still works.
       gridRouting: !!d.cable,
       gridCursorSelect: !!d.selectCell,
-      shuntBase: grid ? GEN3_SHUNT_BASE : null,
+      shuntBase: grid ? (mid === 0x06 ? 200 : GEN3_SHUNT_BASE) : null,
       // both codecs serve full param catalogs server-side (gen-3 tables + AM4 KNOWN_PARAMS) — Axis
       // can drop its client-side `!c.pack` gates on either device.
-      paramsWithoutPack: true,
+      paramsWithoutPack: mid !== 0x06 || !!d.blockParams,
+      ...(d.blockParams && !d.setParam ? { blockParamsReadOnly: true } : {}),
       tempo: !!d.getTempo,
       tuner: c.telemetry.tuner,
       meters: {
@@ -629,7 +635,7 @@ export class DeviceRegistry {
       },
       sceneNamesWritable: !!d.setSceneName,
       fc: { model: c.fcModel, liveState: c.fcLiveRead },
-      modifiers: { model: (d.modifierModel?.() ?? null) != null, bind: c.modBind },
+      modifiers: { model: (d.modifierModel?.() ?? null) != null, bind: c.modBind, read: !!d.readModifier },
       cabIrs: c.cabIrs,
       // On-connect device-cache self-describe build (POST /device/cache/build). Gen-3 grid units only.
       selfDescribe: c.selfDescribe,
@@ -654,7 +660,7 @@ export class DeviceRegistry {
       restoreDump: !!d.restorePreset,
       versionStore: !!d.dumpRaw && !!d.loadPresetBytes,
       deviceParams: !!d.setParamByKey,
-      virtualEffects: grid ? GEN3_VIRTUAL_EFFECTS : [],
+      virtualEffects: grid && mid !== 0x06 ? GEN3_VIRTUAL_EFFECTS : [],
       // The block-params response carries `blockState` (Scene Ignore + Bypass Mode, tagged from the codec's
       // per-model catalog lookup; written through the ordinary enum write). Gen-3 III / FM3 / FM9 only.
       // Appended last (additive-only ordering).
@@ -684,7 +690,8 @@ export class DeviceRegistry {
       paramScope: !!c.paramScope && !!d.blockParams,
       // WP10 source geometry on `?geometry=1`: the driver's own cap (its editor geometry AND the model's block
       // visuals) AND the route method, like the other caps. Appended after `paramScope` (additive-only ordering).
-      layoutGeometry: !!c.layoutGeometry && !!d.blockParams
+      layoutGeometry: !!c.layoutGeometry && !!d.blockParams,
+      gridEdit: c.gridEdit && !!d.placeCell
     };
   }
 
@@ -839,7 +846,7 @@ export class DeviceRegistry {
         name: m?.name ?? (modelId >= 0 ? `Unknown (0x${modelId.toString(16).padStart(2, '0')})` : 'No device'),
         short: m?.short ?? (modelId >= 0 ? `0x${modelId.toString(16)}` : '—'),
         gen: m?.gen ?? 0,
-        supported: !!m?.codec,
+        supported: !!m?.codec || (modelId === 0x06 && !!this.#active),
         capabilities: this.#capabilitiesDto(modelId),
         port: port ?? conn.id
       };
@@ -887,7 +894,7 @@ export class DeviceRegistry {
         name: m?.name ?? (modelId >= 0 ? `Unknown (0x${modelId.toString(16).padStart(2, '0')})` : 'No device'),
         short: m?.short ?? (modelId >= 0 ? `0x${modelId.toString(16)}` : '—'),
         gen: m?.gen ?? 0,
-        supported: !!m?.codec,
+        supported: !!m?.codec || (modelId === 0x06 && !!this.#active),
         capabilities: this.#capabilitiesDto(modelId),
         port
       };
@@ -1049,7 +1056,8 @@ export class DeviceRegistry {
    *  policy (sendPolicy.ts) is enforced HERE, before the transport is opened or written: only a
    *  read/query frame for a known model, or — on a connected gen-3 unit — a frame byte-identical to a
    *  codec read/poll builder for that model (tuner/CPU/meter polls, tempo/scene GET, raw param-value
-   *  GET 0x1B as used by the FC read-back); anything else throws a 400/403 SendRejectedError. */
+   *  GET 0x1B as used by the FC read-back), or the exact current-preset query for a connected XL;
+   *  anything else throws a 400/403 SendRejectedError. */
   async rawRequest(bytes: number[]): Promise<string[]> {
     assertRawProbeAllowed(bytes, this.#modelId);
     const dev = await this.transport();

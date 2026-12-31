@@ -148,7 +148,7 @@ export async function buildApp(registry: DeviceRegistry, opts: AppOptions = {}):
     driver, unsupported,
     gridH, presetGridH, presetSummaryH, presetParamsH, blocksH, sceneStateH, blockParamsH, layoutDiagH, setParamH, bypassH, sceneSetH,
     presetSelectH, presetStoreH, presetNameH, locationsH,
-    backupH, restoreH, fwValidateH, deviceParamH, modModelH,
+    backupH, restoreH, fwValidateH, deviceParamH, modModelH, modifierReadH,
     telemetryConfigH, telemetrySetH,
     metronomeH, metronomeSetH,
     decodeH, decodeBytes, definitionsDiffH
@@ -179,7 +179,8 @@ export async function buildApp(registry: DeviceRegistry, opts: AppOptions = {}):
   // Malformed hex → 400 here. registry.rawRequest() then applies the probe policy (drivers/sendPolicy.ts)
   // before the transport is touched: not ONE SysEx frame ≤512 B → 400; anything but a read/query frame for
   // a known model, or (connected gen-3 unit) a frame byte-identical to a codec read/poll builder — tuner/
-  // CPU/meter polls, tempo/scene GET, raw param-value GET 0x1B used by the FC read-back — → 403.
+  // CPU/meter polls, tempo/scene GET, raw param-value GET 0x1B used by the FC read-back — or the exact
+  // current-preset query for a connected Axe-Fx II XL → 403.
   app.post<{ Body: { hex?: unknown } | undefined }>('/debug/raw', async (req, reply) => {
     const bytes = parseHexBytes(req.body?.hex);
     if (!bytes) { reply.code(400); return { error: 'hex must be a non-empty, even-length string of hex digits' }; }
@@ -660,6 +661,8 @@ export async function buildApp(registry: DeviceRegistry, opts: AppOptions = {}):
         ...(geometryFlag(req.query.geometry) ? { geometry: true } : {})
       })
   );
+  app.get<{ Params: { eid: string; paramId: string } }>('/preset/blocks/:eid/params/:paramId/modifier',
+    async (req, reply) => modifierReadH(reply, Number(req.params.eid), Number(req.params.paramId)));
   // WP10 development dump of a block's resolved source geometry (dev hooks only: 403 without FORGEFX_DEV_HOOKS=1,
   // never in production). Mirrored by the runtime router.
   app.get<{ Params: { eid: string } }>('/diag/layout/:eid', async (req, reply) => layoutDiagH(reply, Number(req.params.eid)));

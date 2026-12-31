@@ -78,7 +78,7 @@ export type { HiddenParam, ParamWidget };
  *  invented (the number is kept for compatibility). `admitted` marks an entry the F-17/F-18 classification
  *  fixes ADD (a float-row selector / a layout meter): Axis ignores those entries when it recognises an
  *  untouched old Default board, so that board upgrades once instead of looking user-arranged. */
-export interface NamedParam { id: number; name: string; value: number; norm: number; unit?: string; min?: number; max?: number; log?: boolean; unresolved?: UnresolvedReason; admitted?: 'floatRow' | 'meter'; }
+export interface NamedParam { id: number; name: string; value: number; norm: number; unit?: string; min?: number; max?: number; log?: boolean; unresolved?: UnresolvedReason; admitted?: 'floatRow' | 'meter'; modifierAssignable?: boolean; }
 /** One selector param of the classic response (see NamedParam's `admitted`). */
 export interface EnumParam { id: number; name: string; value: number; options: { value: number; label: string }[]; unresolved?: UnresolvedReason; admitted?: 'floatRow' | 'meter'; }
 
@@ -381,6 +381,9 @@ export interface BlockParamsDTO {
   block: string; slug: string; page: number;
   named: NamedParam[]; enums: EnumParam[];
   type: { value: number; name: string } | null;
+  activeChannel?: string;
+  bypassed?: boolean;
+  unavailableParams?: { id: number; name: string }[];
   layout?: DeviceLayout;
   /** Additive `blockState`: the block's Scene Ignore + Bypass Mode on its active channel (gen-3
    *  III/FM3/FM9, capability `blockState`). */
@@ -789,7 +792,7 @@ export interface DeviceDriver {
   selectCell?(row: number, col: number): Promise<{ ok: boolean }>;
   cable?(srcRow: number, srcCol: number, destRow: number, connect: boolean): Promise<{ ok: boolean }>;
   /** Switch the active preset. `code` is ADDITIVE (AM4 bank-letter location code, e.g. "C02"). */
-  selectPreset?(n: number, opts?: SelectPresetOpts): Promise<{ ok: boolean; code?: string }>;
+  selectPreset?(n: number, opts?: SelectPresetOpts): Promise<{ ok: boolean; code?: string; confirmed?: boolean }>;
   /** Re-select the CURRENT preset to reload it from flash — the non-destructive safety net the codec's
    *  FULL-mode self-describe walk runs after every block whose params it swept, discarding any lingering
    *  sweep write. Reuses the driver's current-preset ref + preset-select machinery; no new wire bytes.
@@ -839,6 +842,8 @@ export interface DeviceDriver {
   setParamByKey?(key: string, value: number): Promise<WriteResult>;
   /** Modifier address model (GET /mod/model). Superset DTO: always carries `bindingSupported`. */
   modifierModel?(): Record<string, unknown> | null;
+  /** Read the modifier attached to a specific block parameter, when supported. */
+  readModifier?(eid: number, paramId: number): Promise<{ fields: { value: number; label: string }[] }>;
 
   // ── device-edit watch (capability deviceEditWatch; AM4-only today) ──
   /** One poll tick of out-of-band edit detection for devices that don't push edits (AM4 front-panel /
