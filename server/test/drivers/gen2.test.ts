@@ -6,6 +6,7 @@ import {
   buildSetBlockParameterValue,
   buildSetBlockParameterValueInteger,
   buildSetBlockBypass,
+  buildStorePreset,
   buildSetBlockChannel,
   buildSetGridCell,
   buildSetSceneNumber,
@@ -134,8 +135,8 @@ export async function runGen2Tests(): Promise<void> {
     assertEqual(result.cells[1].isShunt, true, 'XL shunt identified');
     assertEqual(result.cells[1].fromRows.join(','), '1,3', 'XL grid routing mask');
     assert(mock.sent.every((frame) => frame[4] === 0x06 && (frame[5] === 0x20 || frame[5] === 0x0f)), 'XL only sends model-specific reads');
-    assert(!driver.setParam && !driver.store && !driver.restorePreset && !driver.setScene, 'unverified XL edits absent');
-    assertEqual(driver.capabilities.supportsSave, false, 'XL save disabled');
+    assert(!driver.restorePreset && !driver.setScene, 'unverified XL edits absent');
+    assertEqual(driver.capabilities.supportsSave, true, 'XL save enabled');
     const catalog = driver.blocksCatalog!();
     assert(catalog.some((b) => b.page === 116 && b.name === 'Chorus 1'), 'XL catalog exposes tested Chorus 1');
     assert(catalog.some((b) => b.page === 117 && b.name === 'Chorus 2'), 'XL catalog exposes distinct instances');
@@ -233,6 +234,89 @@ export async function runGen2Tests(): Promise<void> {
     try { await driver.placeCell!(1, 2, 108); } catch { failed = true; }
     assert(failed, 'XL rejects ACK without observed edit');
     assert(mock.sent.filter((frame) => frame[5] === 5 || frame[5] === 6).every((frame) => frame[4] === 6), 'XL writes use its own model');
+  }
+
+  // XL save uses its own model and succeeds only on an explicit OK acknowledgement.
+  {
+    const mock = new MockTransport('midi', 'Axe-Fx II XL');
+    const ctx: DriverCtx = { transport: async () => mock, emit: () => {}, getCadence: () => cadenceFor(null, 'balanced') };
+    const driver = createGen2XlDriver(ctx);
+    let code: number | null = 0;
+    mock.reply = () => {
+      if (code === null) return [];
+      const body = [0xf0, 0, 1, 0x74, 6, 0x64, 0x1d, code];
+      return [[...body, fractalChecksum(body), 0xf7]];
+    };
+    assertEqual((await driver.store!(200)).ok, true, 'XL save acknowledged');
+    eqFrame(mock.sent[0]!, buildStorePreset(200, { modelId: 6 }), 'XL save frame');
+    for (const [reply, location] of [[5, 1], [null, 1], [0, 768]] as const) {
+      code = reply;
+      let failed = false;
+      try { await driver.store!(location); } catch { failed = true; }
+      assert(failed, 'XL reports an unconfirmed or invalid save');
+    }
+    assertEqual(mock.sent.length, 3, 'XL invalid location sends nothing');
+  }
+
+  // XL writes are raw wire values, confirmed by reading them back.
+  {
+    const mock = new MockTransport('midi', 'Axe-Fx II XL');
+    const events: DeviceEvent[] = [];
+    const ctx: DriverCtx = { transport: async () => mock, emit: (e) => events.push(e), getCadence: () => cadenceFor(null, 'balanced') };
+    const driver = createGen2XlDriver(ctx);
+    const grid = [0xf0, 0, 1, 0x74, 6, 0x20, ...new Array<number>(48 * 4).fill(0), 0, 0xf7];
+    grid[6] = AMP1;
+    const values = new Map<number, number>();
+    let ignoreWrites = false;
+    let preset = 0;
+    let movePreset = false;
+    const send = mock.sendQueued.bind(mock);
+    mock.sendQueued = async (frame) => {
+      await send(frame);
+      if (!ignoreWrites) values.set(frame[8]! | (frame[9]! << 7), frame[10]! | (frame[11]! << 7) | (frame[12]! << 14));
+    };
+    mock.reply = (req) => {
+      if (req[5] === 0x14) {
+        const body = [0xf0, 0, 1, 0x74, 6, 0x14, 0, movePreset ? preset++ : 0];
+        return [[...body, fractalChecksum(body), 0xf7]];
+      }
+      if (req[5] === 0x20) return [grid];
+      if (req[5] === 0x0e) return [[0xf0, 0, 1, 0x74, 6, 0x0e, values.get(255) ? 2 : 3, 1, 0, 0, 0, 0xf7]];
+      if (req[5] !== 2) return [];
+      const paramId = req[8]! | (req[9]! << 7);
+      const value = values.get(paramId) ?? 0;
+      const body = [0xf0, 0, 1, 0x74, 6, 2, ...req.slice(6, 10), value & 0x7f, (value >> 7) & 0x7f, value >> 14, 0, 0, 0, 0, 0, 0x31, 0];
+      return [[...body, fractalChecksum(body), 0xf7]];
+    };
+    const writes = () => mock.sent.filter((frame) => frame[5] === 2 && frame[13] === 1);
+    assertEqual((await driver.setParam!(AMP1, 1, 0.5, true)).ok, true, 'XL knob write confirmed');
+    eqFrame(writes()[0]!, buildSetBlockParameterValueInteger({ effectId: AMP1, paramId: 1 }, 32768, { modelId: 6 }), 'XL knob wire value');
+    assertEqual(events.length, 0, 'XL knob write does not reload');
+    assertEqual((await driver.setParam!(AMP1, 0, 3, false)).ok, true, 'XL type write confirmed');
+    assert(events.some((e) => e.type === 'changed'), 'XL type change reloads the block');
+    assertEqual((await driver.setBypass!(AMP1, true)).ok, true, 'XL bypass confirmed');
+    eqFrame(writes()[2]!, buildSetBlockBypass(AMP1, true, { modelId: 6 }), 'XL bypass frame');
+    const placed = await driver.placedBlocks!();
+    assertEqual(placed.length, 1, 'XL lists the placed block');
+    assertEqual(placed[0]!.effectId, AMP1, 'XL placed block effect');
+    assertEqual(placed[0]!.bypassed, true, 'XL placed block reports its bypass');
+    ignoreWrites = true;
+    assertEqual((await driver.setParam!(AMP1, 1, 0.9, true)).ok, false, 'XL ignored write is reported');
+
+    const sent = writes().length;
+    const rejected = [
+      () => driver.setParam!(AMP1, 0, 32767, false),
+      () => driver.setParam!(AMP1, 1, 1.5, true),
+      () => driver.setParam!(AMP1, 1, 3, false),
+      () => driver.setParam!(116, 1, 0.5, true),
+      () => { movePreset = true; return driver.setParam!(AMP1, 1, 0.1, true); },
+    ];
+    for (const write of rejected) {
+      let failed = false;
+      try { await write(); } catch { failed = true; }
+      assert(failed, 'XL refuses an unsafe write');
+    }
+    assertEqual(writes().length, sent, 'refused XL writes send no edit');
   }
 
   // XL block reads use the active channel and do not send any edit commands.
@@ -361,6 +445,34 @@ export async function runGen2Tests(): Promise<void> {
     assert(failed, 'XL rejects wah read if channel changes');
   }
 
+  // XL knobs carry device-true range so Axis shows dB instead of the raw 0..1 norm.
+  {
+    const cab = 109;
+    const mock = new MockTransport('midi', 'Axe-Fx II XL');
+    const ctx: DriverCtx = { transport: async () => mock, emit: () => {}, getCadence: () => cadenceFor(null, 'balanced') };
+    const driver = createGen2XlDriver(ctx);
+    const grid = [0xf0, 0, 1, 0x74, 6, 0x20, ...new Array<number>(48 * 4).fill(0), 0, 0xf7];
+    grid[6] = cab;
+    const values = new Array<number>(80).fill(0);
+    values[9] = 4936; // Level: -72.47 dB on the -80..+20 dB range
+    const bulk = buildStateBroadcastTripleMessages(cab, values, { modelId: 6 });
+    mock.reply = (req) => {
+      if (req[5] === 0x14) {
+        const body = [0xf0, 0, 1, 0x74, 6, 0x14, 0, 0];
+        return [[...body, fractalChecksum(body), 0xf7]];
+      }
+      if (req[5] === 0x20) return [grid];
+      if (req[5] === 0x0e) return [[0xf0, 0, 1, 0x74, 6, 0x0e, 3, 1, 0, 0, 0, 0xf7]];
+      if (req[5] === 0x1f) return [bulk.header, ...bulk.chunks, bulk.footer];
+      return [];
+    };
+    const level = (await driver.blockParams!(cab)).named.find((p) => p.id === 9);
+    assertEqual(level?.unit, 'dB', 'XL cab level unit');
+    assertEqual(level?.min, -80, 'XL cab level minimum');
+    assertEqual(level?.max, 20, 'XL cab level maximum');
+    assert(Math.abs((level?.value ?? 0) - -72.47) < 0.01, 'XL cab level decodes to dB');
+  }
+
   // The live block-state query supplies bypass even when its dump value uses an unsupported format.
   {
     const phaser = 122;
@@ -431,8 +543,7 @@ export async function runGen2Tests(): Promise<void> {
       assertEqual(device.capabilities.presets.canReadStoredName, true, 'XL individual name read enabled');
       const before = mock.sent.length;
       const requests = [
-        { method: 'PUT' as const, url: '/preset/blocks/106/params/1', payload: { value: 0.5, continuous: true } },
-        { method: 'POST' as const, url: '/preset/store', payload: { number: 1 } },
+        { method: 'POST' as const, url: '/preset/blocks/106/channel', payload: { channel: 'Y' } },
       ];
       for (const request of requests) {
         const response = await app.inject(request);

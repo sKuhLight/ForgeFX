@@ -44,9 +44,15 @@ These share the envelope but have their own preset format + write opcodes and us
   Selection replaces the edit buffer and can discard unsaved changes. It is fire-and-forget: the response
   reports `confirmed: false`; subsequent reads report the active slot independently. Current-slot reads
   have been checked on one XL slot; other firmware and slots have not been independently verified.
-  Block parameters are available read-only through `GET /preset/blocks/:eid/params`. X/Y selection and
+  Block parameters are read through `GET /preset/blocks/:eid/params`, and bypass states through
+  `GET /preset/blocks`. X/Y selection and
   parameter names and calibration use the existing Axe-Fx II catalog and have not yet been independently
   checked against the XL panel. Unknown formats are reported as unavailable; uncalibrated values are raw.
+  Parameter values, lists (including the effect type) and block bypass can be edited. Raw wire values are
+  written with fn `0x02` and read back; no display calibration is applied. Writes go to the block's active
+  X/Y channel; channel selection is not supported. A Delay feedback knob, an LFO type, a Delay bypass and a
+  Chorus effect type and mix were checked on one XL; other parameters, channel Y and wah writes have not
+  been verified on the device.
   The modifier on a catalog-marked assignable parameter can be read via
   `GET /preset/blocks/:eid/params/:paramId/modifier`; its source and field labels come from the device.
   Reading Wah 1 Control with an External 1 modifier has been checked against one XL. Modifier edits are
@@ -60,7 +66,9 @@ These share the envelope but have their own preset format + write opcodes and us
   an ACK; the driver checks the resulting grid instead. The block catalog is derived from the gen-2
   catalog: other blocks and instances, destination removal, and complex edits have not been verified on
   this XL. A failed multi-step edit may leave partial changes, and removing or moving a block and undoing
-  it may not restore its settings. Parameter edits, backup, saving, and other edits are not supported.
+  it may not restore its settings. Saving to a slot (`POST /preset/store`, fn `0x1D`) succeeds only when the
+  unit returns an OK acknowledgement. On one XL, a preset saved to an empty slot reread with the same name, grid,
+  bypass states and Amp, Drive and Delay parameters. Backup is not supported.
   Restart the server after rebuilding `forgefx-midi`.
 - **AM4 / gen-1** (`0x15`): linear 4 slots, no grid, Q16 values.
 

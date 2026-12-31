@@ -118,7 +118,7 @@ export interface TelemetryConfigDto { mode: TelemetryMode; effective: CadencePro
 
 const DESCRIPTOR_BY_MODEL: Record<number, { capabilities: Record<string, unknown> }> = {
   0x01: AXEFXGEN1_DESCRIPTOR as never,
-  0x06: { capabilities: { slot_model: 'grid', grid: { rows: 4, cols: 12 }, has_scenes: false, has_channels: false, supports_save: false } },
+  0x06: { capabilities: { slot_model: 'grid', grid: { rows: 4, cols: 12 }, has_scenes: false, has_channels: false, supports_save: true } },
   0x07: AXEFX2_DESCRIPTOR as never,
   0x10: AXEFX3_DESCRIPTOR as never,
   0x11: FM3_DESCRIPTOR as never,

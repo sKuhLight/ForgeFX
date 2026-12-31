@@ -14,8 +14,11 @@ import {
   buildGetPresetNumber,
   buildGetStoredPresetName,
   buildQueryStates,
+  buildSetBlockBypass,
+  buildSetBlockParameterValueInteger,
   buildSetCellRouting,
   buildSetGridCell,
+  buildStorePreset,
   buildSwitchPreset,
   isGetAllParamsResponseComplete,
   isGetBlockParameterResponse,
@@ -40,7 +43,7 @@ import { AXEFX2_DESCRIPTOR } from 'forgefx-midi/devices/gen2';
 import { isMutingBypassMode } from 'forgefx-midi/devices/gen3';
 import { resolveParamKind } from 'forgefx-midi/core';
 import { isTransportTimeout } from '../transport/types.js';
-import type { BlockParamsDTO, DeviceDriver, DriverCapabilities, DriverCtx, EnumParam, NamedParam, PresetGridDTO } from './types.js';
+import type { BlockParamsDTO, DeviceDriver, DriverCapabilities, DriverCtx, EnumParam, NamedParam, PresetBlockDTO, PresetGridDTO } from './types.js';
 
 const MODEL_ID = MODEL_IDS['axe-fx-ii-xl'];
 const PRESET_COUNT = 768;
@@ -112,6 +115,54 @@ export function createGen2XlDriver(ctx: DriverCtx): DeviceDriver {
     if (!frame) throw new Error(`Could not read preset name at location ${location}`);
     return parseGetStoredPresetNameResponse(frame, location, MODEL_ID);
   };
+  const readBlockStates = async (dev: Awaited<ReturnType<DriverCtx['transport']>>, placed: number[]) => {
+    const frames = await dev.request(buildQueryStates({ modelId: MODEL_ID }), {
+      timeoutMs: dev.slow ? 5000 : 2500,
+      match: (received) => received.some((frame) => isQueryStatesResponse(frame, MODEL_ID)),
+    });
+    const frame = frames.find((f) => isQueryStatesResponse(f, MODEL_ID));
+    if (!frame) throw new Error('No Axe-Fx II XL block-state response');
+    const records = parseQueryStatesResponse(frame, MODEL_ID);
+    if (new Set(records.map((record) => record.state28)).size !== records.length) throw new Error('Ambiguous Axe-Fx II XL block states');
+    return mapQueryStatesToBlocks(records, placed);
+  };
+  const readBlockState = async (dev: Awaited<ReturnType<DriverCtx['transport']>>, placed: number[], eid: number) => {
+    const state = (await readBlockStates(dev, placed)).find((s) => s.effectId === eid);
+    if (!state) throw new Error(`No live state for ${BLOCK_BY_ID[eid]?.name ?? eid}`);
+    return state;
+  };
+  const placedBlockIds = (cells: GridCell[]) =>
+    [...new Set(cells.map((cell) => cell.blockId).filter((id) => id !== 0 && (id < 200 || id > 235)))];
+  const readParam = async (dev: Awaited<ReturnType<DriverCtx['transport']>>, target: { effectId: number; paramId: number }) => {
+    const frames = await dev.request(buildGetBlockParameterValue(target, { modelId: MODEL_ID }), {
+      timeoutMs: dev.slow ? 5000 : 2500,
+      match: (received) => received.some((frame) => isGetBlockParameterResponse(frame, target, MODEL_ID)),
+    });
+    const frame = frames.find((f) => isGetBlockParameterResponse(f, target, MODEL_ID));
+    if (!frame) throw new Error('No matching parameter response');
+    return parseGetBlockParameterResponseChecked(frame, target, MODEL_ID);
+  };
+  /** Runs one block write with the preset and block presence checked on both sides. */
+  const writeBlock = <T>(eid: number, write: (dev: Awaited<ReturnType<DriverCtx['transport']>>, placed: number[]) => Promise<T>) =>
+    serializeWrite(async () => {
+      const dev = await ctx.transport();
+      const before = await readNumber(dev);
+      const placed = placedBlockIds(await readGrid(dev));
+      if (!placed.includes(eid)) throw new Error(`${BLOCK_BY_ID[eid]?.name ?? eid} is not in the active preset`);
+      if (await readNumber(dev) !== before) throw new Error('Preset changed before editing the block');
+      const result = await write(dev, placed);
+      if (await readNumber(dev) !== before) throw new Error('Preset changed while editing the block; reload the preset');
+      return result;
+    });
+  const writeBypass = (eid: number, bypassed: boolean) => {
+    if (!BLOCK_BY_ID[eid]?.canBypass) throw new RangeError(`Block cannot be bypassed: ${eid}`);
+    if (typeof bypassed !== 'boolean') throw new TypeError('Bypass state must be a boolean');
+    return writeBlock(eid, async (dev, placed) => {
+      await dev.sendQueued(buildSetBlockBypass(eid, bypassed, { modelId: MODEL_ID }));
+      const state = await readBlockState(dev, placed, eid);
+      return { ok: state.engaged !== bypassed };
+    });
+  };
   const capabilities: DriverCapabilities = {
     slotModel: 'grid',
     grid: { rows: 4, cols: 12 },
@@ -129,7 +180,7 @@ export function createGen2XlDriver(ctx: DriverCtx): DeviceDriver {
     editorLayouts: false,
     blockVisuals: true,
     blockState: true,
-    supportsSave: false,
+    supportsSave: true,
     selfDescribe: false,
     cacheImport: false,
     fullCapture: false,
@@ -170,19 +221,9 @@ export function createGen2XlDriver(ctx: DriverCtx): DeviceDriver {
       });
       const gridFrame = gridFrames.find((frame) => isGetGridLayoutResponse(frame, MODEL_ID));
       if (!gridFrame) throw new Error('No Axe-Fx II XL grid response');
-      const placed = [...new Set(parseGetGridLayoutResponse(gridFrame, MODEL_ID)
-        .map((cell) => cell.blockId).filter((id) => id !== 0 && (id < 200 || id > 235)))];
+      const placed = placedBlockIds(parseGetGridLayoutResponse(gridFrame, MODEL_ID));
       if (!placed.includes(eid)) throw new Error(`${block.name} is not in the active preset`);
-      const stateFrames = await dev.request(buildQueryStates({ modelId: MODEL_ID }), {
-        timeoutMs: dev.slow ? 5000 : 2500,
-        match: (frames) => frames.some((frame) => isQueryStatesResponse(frame, MODEL_ID)),
-      });
-      const stateFrame = stateFrames.find((frame) => isQueryStatesResponse(frame, MODEL_ID));
-      if (!stateFrame) throw new Error('No Axe-Fx II XL block-state response');
-      const records = parseQueryStatesResponse(stateFrame, MODEL_ID);
-      if (new Set(records.map((record) => record.state28)).size !== records.length) throw new Error('Ambiguous Axe-Fx II XL block states');
-      const state = mapQueryStatesToBlocks(records, placed).find((s) => s.effectId === eid);
-      if (!state) throw new Error(`No live state for ${block.name}`);
+      const state = await readBlockState(dev, placed, eid);
       const frames = await dev.request(buildGetAllParams(eid, { modelId: MODEL_ID }), {
         timeoutMs: dev.slow ? 8000 : 5000,
         quietMs: dev.slow ? 1500 : 500,
@@ -193,15 +234,8 @@ export function createGen2XlDriver(ctx: DriverCtx): DeviceDriver {
       const wahValues = new Map<number, { value: number; raw: number } | null>();
       if (block.groupCode === 'WAH') {
         for (const paramId of [1, 2, 3, 4]) {
-          const target = { effectId: eid, paramId };
           try {
-            const replies = await dev.request(buildGetBlockParameterValue(target, { modelId: MODEL_ID }), {
-              timeoutMs: dev.slow ? 5000 : 2500,
-              match: (received) => received.some((frame) => isGetBlockParameterResponse(frame, target, MODEL_ID)),
-            });
-            const frame = replies.find((f) => isGetBlockParameterResponse(f, target, MODEL_ID));
-            if (!frame) throw new Error('No matching parameter response');
-            const response = parseGetBlockParameterResponseChecked(frame, target, MODEL_ID);
+            const response = await readParam(dev, { effectId: eid, paramId });
             const match = (paramId >= 3 ? /^(\d+(?:\.\d+)?)$/i : /^(\d+(?:\.\d+)?)\s*(hz|khz)?$/i).exec(response.label.trim());
             if (!match) throw new Error(`Unexpected parameter label ${JSON.stringify(response.label)}`);
             const value = Number(match[1]) * (match[2]?.toLowerCase() === 'khz' ? 1000 : 1);
@@ -212,16 +246,8 @@ export function createGen2XlDriver(ctx: DriverCtx): DeviceDriver {
             wahValues.set(paramId, null);
           }
         }
-        const finalStates = await dev.request(buildQueryStates({ modelId: MODEL_ID }), {
-          timeoutMs: dev.slow ? 5000 : 2500,
-          match: (received) => received.some((frame) => isQueryStatesResponse(frame, MODEL_ID)),
-        });
-        const finalFrame = finalStates.find((frame) => isQueryStatesResponse(frame, MODEL_ID));
-        if (!finalFrame) throw new Error('No Axe-Fx II XL final block-state response');
-        const finalRecords = parseQueryStatesResponse(finalFrame, MODEL_ID);
-        if (new Set(finalRecords.map((record) => record.state28)).size !== finalRecords.length) throw new Error('Ambiguous Axe-Fx II XL block states');
-        const finalState = mapQueryStatesToBlocks(finalRecords, placed).find((s) => s.effectId === eid);
-        if (!finalState || finalState.channel !== state.channel) throw new Error('Block channel changed while reading parameters');
+        const finalState = await readBlockState(dev, placed, eid);
+        if (finalState.channel !== state.channel) throw new Error('Block channel changed while reading parameters');
       }
       if (await readNumber(dev) !== before) throw new Error('Preset changed while reading block parameters');
       const allParams: readonly AxeFxIIParam[] = Object.values(KNOWN_PARAMS);
@@ -266,10 +292,15 @@ export function createGen2XlDriver(ctx: DriverCtx): DeviceDriver {
         } else {
           const kind = resolveParamKind('axe-fx-ii', p.block, p.name);
           const value = kind.decodeWire?.(wire);
+          const decoded = typeof value === 'number' && Number.isFinite(value);
           named.push({
-            id, name, value: typeof value === 'number' && Number.isFinite(value) ? value : wire,
+            id, name, value: decoded ? value : wire,
             norm: wire / 65535,
             unit: typeof value === 'number' ? units[kind.unit] : 'raw',
+            // Axis formats a knob only when min/max are present (format.ts paramValue/paramUnit).
+            ...(decoded && kind.displayMin !== undefined && kind.displayMax !== undefined
+              ? { min: kind.displayMin, max: kind.displayMax }
+              : {}),
             modifierAssignable: p.modifierAssignable === true,
           });
         }
@@ -397,6 +428,51 @@ export function createGen2XlDriver(ctx: DriverCtx): DeviceDriver {
         return { ok: true, acked };
       });
     },
+    /** Writes raw wire values (fn 0x02), so no display calibration is needed; `continuous` values are the
+     *  same 0..1 norm blockParams reports. The value is read back before the write is reported as done. */
+    async setParam(eid: number, paramId: number, value: number, continuous: boolean) {
+      const block = BLOCK_BY_ID[eid];
+      const allParams: readonly AxeFxIIParam[] = Object.values(KNOWN_PARAMS);
+      const param = block && allParams.find((p) => p.groupCode === block.groupCode && p.paramId === paramId);
+      if (!param) throw new RangeError(`Unknown Axe-Fx II XL parameter: ${eid}/${paramId}`);
+      if (param.name === 'bypass') return writeBypass(eid, value === 1);
+      const discrete = param.controlType === 'select' || param.controlType === 'switch';
+      if (discrete === continuous) throw new RangeError(`Wrong value kind for parameter ${paramId}`);
+      if (discrete) {
+        const allowed = param.enumValues ? value in param.enumValues : param.controlType === 'switch' && (value === 0 || value === 1);
+        if (!Number.isInteger(value) || !allowed) throw new RangeError(`Invalid option for parameter ${paramId}: ${value}`);
+      } else if (!(value >= 0 && value <= 1)) {
+        throw new RangeError(`Parameter value out of range (0..1): ${value}`);
+      }
+      const wire = discrete ? value : Math.min(65534, Math.round(value * 65535));
+      const target = { effectId: eid, paramId };
+      return writeBlock(eid, async (dev) => {
+        const previous = (await readParam(dev, target)).value;
+        if (previous === wire) return { ok: true };
+        await dev.sendQueued(buildSetBlockParameterValueInteger(target, wire, { modelId: MODEL_ID }));
+        const current = (await readParam(dev, target)).value;
+        // The device may round a knob to its own step; an unchanged value after a larger move is a refusal.
+        const ok = current === wire || (!discrete && (current !== previous || Math.abs(wire - previous) <= 655));
+        // A new effect type resets the block's other settings; the wah curve (params 1-3) is drawn from
+        // device-rendered values, which only a re-read provides.
+        if (ok && (param.name === 'effect_type' || (param.groupCode === 'WAH' && paramId <= 3))) {
+          ctx.emit({ type: 'changed', scope: 'grid' });
+        }
+        return { ok };
+      });
+    },
+    /** Stores the edit buffer to slot `n` (fn 0x1D). This overwrites device flash, so a missing
+     *  acknowledgement is an error rather than an assumed success. */
+    async store(n: number) {
+      if (!Number.isInteger(n) || n < 0 || n >= PRESET_COUNT) throw new RangeError(`Invalid preset location: ${n}`);
+      return serializeWrite(async () => {
+        await writeWithAck(await ctx.transport(), buildStorePreset(n, { modelId: MODEL_ID }), 0x1d);
+        return { ok: true, acked: true, location: n };
+      });
+    },
+    async setBypass(eid: number, bypassed: boolean) {
+      return writeBypass(eid, bypassed);
+    },
     scanPresets() {
       if (pendingScan) return pendingScan;
       const scan = async () => {
@@ -410,6 +486,28 @@ export function createGen2XlDriver(ctx: DriverCtx): DeviceDriver {
       };
       pendingScan = scan().finally(() => { pendingScan = null; });
       return pendingScan;
+    },
+    /** Live bypass state of the placed blocks (GET /preset/blocks), merged into the grid by effectId. */
+    async placedBlocks(): Promise<PresetBlockDTO[]> {
+      const dev = await ctx.transport();
+      const cells = await readGrid(dev);
+      const placed = placedBlockIds(cells);
+      const states = await readBlockStates(dev, placed);
+      return placed.map((eid) => {
+        const cell = cells.find((c) => c.blockId === eid)!;
+        const name = BLOCK_BY_ID[eid]?.name ?? `0x${eid.toString(16)}`;
+        const state = states.find((s) => s.effectId === eid);
+        return {
+          slug: name.replace(/\s+\d+$/, '').toLowerCase(),
+          name,
+          effectId: eid,
+          row: cell.row - 1,
+          col: cell.col - 1,
+          fromRows: [0, 1, 2, 3].filter((row) => (cell.routingFlags & (1 << row)) !== 0),
+          bypassed: state ? !state.engaged : null,
+          channel: null,
+        };
+      });
     },
     async grid(): Promise<PresetGridDTO> {
       const dev = await ctx.transport();
