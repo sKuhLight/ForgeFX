@@ -27,10 +27,10 @@ import {
   buildGetRawParamValue,
   type ModernFractalCodec
 } from 'forgefx-midi/gen3/axe-fx-iii';
-import { wireToDisplay } from 'forgefx-midi/shared';
+import { isFractalHeaderFrame, wireToDisplay } from 'forgefx-midi/shared';
 import {
   LIVE_WALK_LIMITS, blockBindableSection, enumOrdinalBounds, isInformativeRow, isPlaceholderRow, isSyntheticFamilyKey, matchBulkShape,
-  typecodeTaper, typecodeUnit,
+  typecodeTaper, typecodeUnit, buildPresetNameQuery, decodePresetNameReply, GEN3_PRESET_NAME_SUB,
   type BlockMapEntry, type DerivedSection, type RangeDef as CodecRangeDef
 } from 'forgefx-midi/cache';
 import { crossBlockEffectId, gen3RosterSpan, layoutDigest, EDITOR_GEOMETRY_SCHEMA, EDITOR_GEOMETRY_RESOLVER, type CrossBlockRefKey } from 'forgefx-midi/gen3/fm3'; // the editor-geometry helpers are device-agnostic (editorGeometry.ts)
@@ -64,6 +64,16 @@ import type {
 } from './types.js';
 import { validatedPresetDump } from './sendPolicy.js';
 import { devHookValue, processEnv } from '../devHooks.js';
+
+/** Cab/IR banks whose names belong to the unit, not to the firmware, so they are read live and never taken
+ *  from the bundled lists. `bank` is the CABINET_BANK ordinal; a cab id on the wire is `bank * 1024 + slot`
+ *  (0x0800 = first user cab, 0x1000 = first scratchpad). Only models verified on hardware are listed:
+ *  FM3 firmware 10.0, every slot of both banks (0.4 s over USB). */
+const CAB_BANK_SPAN = 1024;
+interface LiveCabBank { label: string; bank: number; slots: number }
+const LIVE_CAB_BANKS: Readonly<Record<number, readonly LiveCabBank[]>> = {
+  0x11: [{ label: 'USER', bank: 2, slots: 1024 }, { label: 'SCRATCHPAD', bank: 4, slots: 16 }],
+};
 
 // slug → { name, page=base effect id } from the authoritative codec base table (replaces the old
 // defs.js pack lookup; block names + base ids are codec facts, not editor-cache definitions).
@@ -1167,6 +1177,8 @@ class Gen3Driver implements DeviceDriver {
    *  the placed blocks of the last grid read. */
   resetSession(): void {
     this.#sessionState = null;
+    this.#liveCabs = null; // may be another unit, or the same one with new IRs
+    this.#liveCabsInflight = null;
     this.#lastPlaced = null;
     this.#unmappedSig = '';
     this.#runtimeLikely.clear();
@@ -2588,22 +2600,58 @@ class Gen3Driver implements DeviceDriver {
     return { eid, values };
   }
 
-  /** Cab IR catalog. `refresh` is the API hook for live per-device USER/SCRATCHPAD reads; the live
-   *  wire path is still RE-pending, so refresh currently preserves the bundled factory/legacy banks
-   *  and fails soft instead of breaking the picker/cache build. */
+  /** Cab IR names per bank: the bundled firmware banks plus this unit's own banks (`LIVE_CAB_BANKS`) once they
+   *  have been read. `refresh` reads those from the device (one small query per slot). A read that does not
+   *  complete changes nothing, so the last complete one, or the bundled lists, still answer. */
   async cabIrs(refresh = false): Promise<Record<string, string[]>> {
     const base = Object.fromEntries(Object.entries(this.#prof.cabIrs()).map(([k, v]) => [k, [...v]]));
-    if (!refresh) return base;
-    try {
-      const live = await this.#liveCabIrs();
-      return { ...base, ...live };
-    } catch {
-      return base;
+    if (refresh) {
+      const read = (this.#liveCabsInflight ??= this.#readLiveCabIrs());
+      const live = await read;
+      if (this.#liveCabsInflight === read) { // not already settled by a concurrent caller, nor dropped by a new session
+        this.#liveCabsInflight = null;
+        if (live) this.#liveCabs = live;
+      }
     }
+    for (const [label, names] of Object.entries(this.#liveCabs ?? {})) base[label] = [...names];
+    return base;
   }
 
-  async #liveCabIrs(): Promise<Record<string, string[]>> {
-    return {};
+  /** This unit's own bank names from the last complete read. Forgotten with the session (`resetSession`). */
+  #liveCabs: Record<string, string[]> | null = null;
+  #liveCabsInflight: Promise<Record<string, string[]> | null> | null = null;
+
+  /** Every live bank, or null when any slot went unanswered. All or nothing: a name reply does not say which
+   *  slot it answers, so after one lost reply the following names can no longer be trusted to line up. */
+  async #readLiveCabIrs(): Promise<Record<string, string[]> | null> {
+    const out: Record<string, string[]> = {};
+    for (const { label, bank, slots } of LIVE_CAB_BANKS[this.#prof.model] ?? []) {
+      const names: string[] = [];
+      for (let slot = 0; slot < slots; slot++) {
+        const name = await this.#readCabName(bank, slot);
+        if (name == null) return null;
+        names.push(name);
+      }
+      out[label] = names;
+    }
+    return out;
+  }
+
+  /** The name in one cab slot (`<EMPTY>` for an unused one, '' for one that is not plain text), or null when the
+   *  device did not answer.
+   *  fn 0x01 sub 0x4B; the codec calls this read "preset name", the id space is the cab one. */
+  async #readCabName(bank: number, slot: number): Promise<string | null> {
+    const model = this.#prof.model;
+    const isReply = (f: readonly number[]) =>
+      isFractalHeaderFrame(f) && f[4] === model && f[5] === 0x01 && f[6] === GEN3_PRESET_NAME_SUB && f[7] === 0;
+    const query = Array.from(buildPresetNameQuery(model, bank * CAB_BANK_SPAN + slot));
+    try {
+      const frames = await (await this.#conn()).request(query, { timeoutMs: 1000, quietMs: 20, match: (fs) => fs.some(isReply) });
+      const hit = frames.find(isReply);
+      return hit ? decodePresetNameReply(Uint8Array.from(hit))?.name.trimEnd() ?? '' : null;
+    } catch {
+      return null; // unreachable, or a transport that reports silence as an error
+    }
   }
 
   /** Cab block state for the IR picker: current mode (Legacy / DynaCab), per-slot bank + IR index +
@@ -2640,16 +2688,19 @@ class Gen3Driver implements DeviceDriver {
     const dynaOptions = this.#enumOptions(family, dynaOptionPid, 'DynaCab Type', 0, Math.max(0, dynaLabels.length - 1));
     const modeOptions = this.#enumOptions(family, modeParam, 'Mode', 0, 1);
     const irBanks = await this.cabIrs(false);
-    const slots = bankPids.slice(0, 2).map((bankParam, s) => {
+    const slots = await Promise.all(bankPids.slice(0, 2).map(async (bankParam, s) => {
       const irParam = irPids[s] ?? 4 + s;
       const dynaParam = dynaPids[s] ?? 85 + s;
       const bankV = ord(bankParam, bankOptions.length - 1);
       const bankLabel = bankOptions[bankV] ?? String(bankV);
-      const list = irBanks[bankLabel] ?? [];
+      const liveBank = LIVE_CAB_BANKS[this.#prof.model]?.find((b) => b.label === bankLabel);
+      const list = (liveBank ? this.#liveCabs?.[bankLabel] : irBanks[bankLabel]) ?? [];
       const irIndex = ord(irParam, Math.max(0, list.length - 1));
+      // the unit's own banks have not been listed yet: ask for just the loaded slot
+      const irName = list[irIndex] ?? (liveBank && irIndex < liveBank.slots ? await this.#readCabName(liveBank.bank, irIndex) : null);
       const dynaV = ord(dynaParam, Math.max(0, dynaOptions.length - 1));
-      return { slot: s + 1, bankParam, irParam, dynaParam, bank: { value: bankV, label: bankLabel }, irIndex, irName: list[irIndex] ?? `#${irIndex}`, dyna: { value: dynaV, label: dynaOptions[dynaV]?.label ?? String(dynaV) } };
-    });
+      return { slot: s + 1, bankParam, irParam, dynaParam, bank: { value: bankV, label: bankLabel }, irIndex, irName: irName || `#${irIndex}`, dyna: { value: dynaV, label: dynaOptions[dynaV]?.label ?? String(dynaV) } };
+    }));
     const modeV = ord(modeParam, 1);
     return { modeParam, mode: { value: modeV, label: modeOptions[modeV]?.label ?? '' }, modeOptions, bankOptions, dynaOptions, slots };
   }

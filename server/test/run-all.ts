@@ -25,6 +25,7 @@ import { runWalkReclassificationTests, WALK_RECLASSIFICATION_CASE_COUNT } from '
 import { runKnobUnitsTests, KNOB_UNITS_CASE_COUNT } from './drivers/knob-units.test.js';
 import { runFloatRowSelectorsTests, FLOAT_ROW_SELECTORS_CASE_COUNT } from './drivers/float-row-selectors.test.js';
 import { runBlockStateTests, BLOCK_STATE_CASE_COUNT } from './drivers/block-state.test.js';
+import { runCabNamesTests, CAB_NAMES_CASE_COUNT } from './drivers/cab-names.test.js';
 import { runTablesTests, TABLES_CASE_COUNT } from './drivers/tables.test.js';
 import { runLayoutsTests, LAYOUTS_CASE_COUNT } from './drivers/layouts.test.js';
 import { runBlockVisualsTests, BLOCK_VISUALS_CASE_COUNT } from './drivers/block-visuals.test.js';
@@ -101,6 +102,7 @@ const tests: Array<{ name: string; run: () => void | Promise<void> }> = [
   { name: `drivers/knob-units (${KNOB_UNITS_CASE_COUNT} cases, knob selection: continuous units in, selectors and steppers out)`, run: runKnobUnitsTests },
   { name: `drivers/float-row-selectors (${FLOAT_ROW_SELECTORS_CASE_COUNT} cases, F-17 + META-68 float-row selectors: unit 'enum' + a 0..1 float row, not a bypass flag, admitted EITHER by exactly 2 device labels + a selector name on some gen-3 device OR (META-68) by a discrete ordinal bound of 1 + a layout toggle for the param (OFF/ON synthesized) — the III's 13 global-mix + 5 kill-dry + Zoom rows, the FM9's 2 kill-dry (its Zoom is an orphan row and stays hidden), the FM3's Zoom, the discrete write path, the admitted marker, both zoom graph slots)`, run: runFloatRowSelectorsTests },
   { name: `drivers/block-state (${BLOCK_STATE_CASE_COUNT} cases, Scene Ignore + Bypass Mode tagged per model: ids FM3 137 / FM9 6 / III 135, values per active channel, write frames, firmware gate, a failed read flagged, caps)`, run: runBlockStateTests },
+  { name: `drivers/cab-names (${CAB_NAMES_CASE_COUNT} cases, FM3 User + Scratchpad IR names read live by cab id, all-or-nothing, loaded IR named with one query)`, run: runCabNamesTests },
   { name: `drivers/tables (${TABLES_CASE_COUNT} identity checks, paramId cross-contamination guard)`, run: runTablesTests },
   { name: `drivers/layouts (${LAYOUTS_CASE_COUNT} editor-layout v2 variant-selection + passthrough)`, run: runLayoutsTests },
   { name: `drivers/block-visuals (${BLOCK_VISUALS_CASE_COUNT} cases, caps flag per model, blockParams visuals narrowed to the current variant with device-own ids, DELAY without layout, CONTROLLERS instances, AMP Input/Output EQ, stamped layout graph slots, route passthrough; mocked)`, run: runBlockVisualsTests },
